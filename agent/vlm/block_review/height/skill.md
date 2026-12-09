@@ -1,9 +1,7 @@
 # Skill：高程结构评估步骤
 
-1. **定位目标路面**：用第 1 张带黄框的 RGB 上下文查看道路走向、地形和可能的桥面或遮挡。回到第 2 张局部 RGB，在中心附近约 10 m 辨认道路、广场或场院。
-2. **核对数据**：检查第 2、3 张关键位置是否对齐，白色无数据是否覆盖路面或路侧结构，按 Rule 填写 `data_check`。把疑似异常写成有图像依据的观察。
-3. **比较同位置的相对高度**：先从第 2 张找到可辨路面，在第 3 张读取该位置的颜色，再比较路侧地物的高低、范围和轮廓。第 3 张着色的是 DSM 表面相对高程，路面未必落在色带最低端。同色可能来自色带端点饱和，白色缺失不计作低处。在 `height_comparisons.road_and_surroundings` 回答路面颜色、路侧高出结构的位置、轮廓和分布。
-4. **查沿路区分度与遮挡**：用 RGB 判断道路几何，在 DSM 沿路比较至少两处两侧的高低轮廓、间距与分布。将沿路比较写入 `height_comparisons.along_road`。在 `height_comparisons.overhead_occlusion` 写遮挡位置和 DSM 表面特征，或说明未见迹象、无法判断。关键结构看不清时，按 Rule 填写相应的不确定性。
-5. **输出观察**：逐图写 `observations`，在 `height_check.evidence` 指出支持结构判断的位置与证据，按 Rule 填各字段及其置信度。最后填写 `verdict.result`、`verdict.reason` 和 `verdict.evidence_refs`，引用支撑结论的对照位置。
-
-6. **核对后再提交结论**：结构不足引用 `height_comparisons.road_and_surroundings`；纵向退化须先在 `longitudinal_comparisons` 分别记录两处高度轮廓。不退化须有高出结构充分及可排除纵向退化的证据。俯视遮挡只用于说明潜在失配。 先填 `verdict.evidence_refs`，编号按 Rule。 `verdict.reason` 只能引用前面已记录、能在图中定位的证据。保留“直接可见”“有依据的推断”和“无法判断”的区别；不补写未观察到的地物、数值或车端 BEV 内容。证据互相矛盾或关键证据不足，且其余证据无法独立满足 Rule 时，选「证据不足」并说明缺项。
+1. **定位目标路面**：先用第 1 张带黄框 RGB 上下文看道路走向、地形与可能遮挡，再在第 2 张局部 RGB 中心附近约 10 m 辨认道路、广场或场院。
+2. **核对数据**：检查第 2、3 张关键位置对齐情况及白色无数据覆盖范围，按 Rule 填写 `data_check`（疑似异常须写图像依据）。
+3. **同位置比高差**：在第 2 张定位路面并在第 3 张读取路面颜色，对比路侧结构的高低、轮廓与分布写入 `height_comparisons.road_and_surroundings`（路面未必在色带最低端，端点同色可能来自饱和，白色无数据不计作低处）。
+4. **沿路区分度与遮挡**：用 RGB 定道路几何，在 DSM 沿路比较至少两处两侧高低轮廓与排列，写入 `height_comparisons.along_road` 和 `longitudinal_comparisons`；在 `height_comparisons.overhead_occlusion` 记录树冠/桥面遮挡线索或写明未见迹象。
+5. **输出与核对**：逐图写 `observations`，写 `height_check.evidence` 并按 Rule 填各字段、置信度与 `uncertainty`；最后依次填写 `verdict.evidence_refs`、`verdict.reason`、`verdict.result`。理由只能引用已记录且可定位的证据，不补写未观察到的地物、数值或车端 BEV 内容；证据矛盾或关键项缺失且其余证据不足以独立满足 Rule 时，选「证据不足」并写明缺项。

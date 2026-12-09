@@ -13,8 +13,9 @@ from pathlib import Path
 from agent.vlm.block_review import REVIEW_TYPES, derive_review, load_review_system
 
 ROOT = Path(__file__).parent
-# 发送给模型的 Node 6 Rule 部分。
-CORE_RULE_KEYS = ('confidence', 'uncertainty', 'data', 'degradation', 'consistency_checks', 'preprocess')
+# 发送给模型的 Node 6 Rule 部分（不含程序专用的 consistency_checks / preprocess）。
+CORE_RULE_KEYS = ('confidence', 'uncertainty', 'data', 'degradation')
+MODEL_RULE_EXCLUDED = ('schema_version', 'inherited', 'program_mapping', 'stop_reasons', 'skip_reasons', 'reason_labels')
 STATE_LABELS = {True: '退化', False: '不退化', None: '未知'}
 NOT_EVALUATED = '未评估'
 STOP_REASONS = ('no_longer_degraded', 'insufficient_evidence', 'map_boundary', 'max_tier_reached',
@@ -52,7 +53,8 @@ def load_expansion_system(review_type: str, root: str | Path | None = None) -> d
     branch_checks = rules['branch_checks']
     if set(branch_checks) != set(REVIEW_TYPES):
         raise ValueError('rule.yaml 的 branch_checks 必须覆盖语义和高程支路')
-    model_rules = {**rules, 'branch_checks': {review_type: branch_checks[review_type]}}
+    model_rules = {key: value for key, value in rules.items() if key not in MODEL_RULE_EXCLUDED}
+    model_rules['branch_checks'] = {review_type: branch_checks[review_type]}
     rule = yaml.safe_dump(model_rules, allow_unicode=True, sort_keys=False, width=1000).strip()
     core = {key: review['rules'][key] for key in CORE_RULE_KEYS}
     return {'prompt': read_config(base/review_type/'prompt.md'), 'skill': read_config(base/review_type/'skill.md'),

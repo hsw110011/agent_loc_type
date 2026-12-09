@@ -91,9 +91,10 @@ def load_review_system(review_type: str, root: str | Path | None = None) -> dict
             unknown = '不确定'
             if key not in fields or f'{key}_confidence' not in fields or unknown not in contexts[key]:
                 raise ValueError(f'一致性约束不能屏蔽字段 {key}')
-    # 规则映射用于解释没有 verdict 的旧记录，新请求发送观察和判定准则。
+    # 程序专用字段（一致性/置信度预处理/历史决策映射/原因说明）不发送给模型，仅保留观察与判定准则。
+    excluded = ('review_type', 'schema_version', 'consistency_checks', 'preprocess', 'degradation_decision', 'reason_records')
     rule = yaml.safe_dump({key: value for key, value in rules.items()
-                           if key != 'degradation_decision'}, allow_unicode=True, sort_keys=False)
+                           if key not in excluded}, allow_unicode=True, sort_keys=False, width=1000).strip()
     return {'prompt': read_config(directory/'prompt.md'), 'skill': read_config(directory/'skill.md'),
             'rule': rule, 'rules': rules, 'schema': schema,
             'directory': str(directory)}

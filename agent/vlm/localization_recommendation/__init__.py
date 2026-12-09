@@ -46,7 +46,7 @@ def load_recommendation_system(root: str | Path | None = None) -> dict:
         raise ValueError(f'{base}/rule.yaml 的 status 与程序不一致')
     if not set(program['always_requires_validation']) <= set(METHODS) or not all(program['mandatory_limitations'].values()):
         raise ValueError(f'{base}/rule.yaml 的 program 配置不完整')
-    visible = {key: value for key, value in rules.items() if key != 'program'}
+    visible = {key: value for key, value in rules.items() if key not in ('schema_version', 'program')}
     return {'prompt': read_config(base/PROMPT_NAME), 'skill': read_config(base/'skill.md'),
             'rule': yaml.safe_dump(visible, allow_unicode=True, sort_keys=False, width=1000).strip(),
             'rules': rules, 'schema': schema, 'directory': str(base)}
