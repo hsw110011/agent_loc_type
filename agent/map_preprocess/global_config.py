@@ -63,7 +63,8 @@ NODE_ORDER = ('load_image_and_resolution', 'classify_scene_type', 'extract_road_
 # 版本 52：Node 3 断头剔除不再豁免两端均断开的短孤立边（len(tips)==2 且 < dead_end_min_m 直接删除）
 # 版本 53：Node 6/7 语义 rule 明确“主体道路连续完整、仅局部极短缺口不计为 road_intrusion、不触发退化”
 # 版本 54：默认 Patch 改为 40 m（扩展 75 m）；Node 5 语义初筛新增 tree 占比下限 feature_semantic_min_tree_pct=70% 过滤非浓密树冠；Node 6/7 语义图拆分深绿 tree 与浅绿 grass 并聚焦树冠/树荫遮挡侵入道路判断
-PIPELINE_VERSION = 54
+# 版本 55：Node 8 融合只保留放大（> block_size_m）或合并（>= 2 个 Patch）的区域，剔除孤立未放大的基础小 Patch，并输出最大外接矩形（不再输出阶梯/多边形并集）
+PIPELINE_VERSION = 55
 ANALYSIS_MODES = ("auto", "semantic", "height", "both")
 # Node 8 可融合的退化类别；non_degraded、unknown 不属于已确认的退化，不能配置进融合
 FUSABLE_DEGRADATION_TYPES = ('degradation',)

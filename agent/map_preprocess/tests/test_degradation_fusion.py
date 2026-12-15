@@ -254,16 +254,21 @@ class NodeTests(unittest.TestCase):
         write_json(self.extents_path, {'resolution_m_per_px': 1., 'extents': extents})
 
     def test_outputs_and_manifest(self):
-        before = [extent('E0_B0', [100, 100], 64), extent('E0_B1', [140, 100], 64), extent('E5_B0', [1000, 1000], 64),
+        before = [extent('E0_B0', [100, 100], 64), extent('E0_B1', [140, 100], 64),
+                  extent('E4_B0', [600, 600], 80), extent('E5_B0', [1000, 1000], 64),
                   extent('E6_B0', [50, 50], None, status='skipped', skip_reason='node6_not_confirmed')]
         self.write(before)
         summary = df.run_degradation_fusion(self.manifest_path, self.config)
+        # E0_B0+E0_B1 合并保留，E4_B0 放大到 80m 保留，孤立未放大的 E5_B0 (64m) 剔除
         self.assertEqual((summary['patch_count'], summary['region_count'], summary['merged_region_count'], summary['excluded_count'],
-                          summary['not_degraded_count']), (3, 2, 1, 0, 1))
+                          summary['not_degraded_count']), (3, 2, 1, 1, 1))
         document = read_json(self.manifest_path.parent/'degradation_regions.json')
         self.assertEqual(document['coordinate_system'], 'global_pixel')
-        self.assertEqual([r['source_patch_ids'] for r in document['regions']], [['E0_B0_semantic', 'E0_B1_semantic'], ['E5_B0_semantic']])
+        self.assertEqual([r['source_patch_ids'] for r in document['regions']], [['E0_B0_semantic', 'E0_B1_semantic'], ['E4_B0_semantic']])
         self.assertEqual(document['regions'][0]['bbox'], [68, 68, 172, 132])
+        self.assertEqual(document['regions'][0]['union_polygon']['coordinates'],
+                         [[[68, 68], [172, 68], [172, 132], [68, 132], [68, 68]]])
+        self.assertEqual(document['excluded'], [{'patch_id': 'E5_B0_semantic', 'size_m': 64, 'reason': 'isolated_small_patch'}])
         self.assertEqual(read_json(self.extents_path)['extents'], before)
         manifest = read_json(self.manifest_path)
         self.assertEqual(manifest['extensions']['degradation_fusion'], summary)
@@ -271,17 +276,15 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(manifest['files']['degradation_fusion_overview'], summary['overview'])
         self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.jpg').is_file())
 
-    def test_overview_fills_only_true_union(self):
+    def test_overview_fills_enclosing_rectangle(self):
         output = self.manifest_path.parent/'overview.png'
-        bars = [[300, 0, 400, 20], [380, 0, 400, 100], [300, 80, 400, 100], [300, 0, 320, 100]]
-        patches = [patch('A', [100, 100, 200, 200]), patch('B', [150, 150, 250, 250]), *(patch(f'R{i}', bar) for i, bar in enumerate(bars))]
+        patches = [patch('A', [100, 100, 200, 200]), patch('B', [150, 150, 250, 250])]
         df.render_overview(self.manifest, self.config, fuse_patches(patches)['regions'], output)
         with Image.open(output) as image:
             pixels = image.convert('RGB')
             self.assertNotEqual(pixels.getpixel((130, 135)), BACKGROUND)  # 并集内
-            self.assertEqual(pixels.getpixel((230, 120)), BACKGROUND)     # 外接矩形内、并集外
-            self.assertNotEqual(pixels.getpixel((310, 50)), BACKGROUND)   # 环形区域的实体部分
-            self.assertEqual(pixels.getpixel((350, 50)), BACKGROUND)      # 环形区域的洞
+            self.assertNotEqual(pixels.getpixel((230, 120)), BACKGROUND)  # 外接矩形内也填充
+            self.assertEqual(pixels.getpixel((50, 50)), BACKGROUND)       # 矩形外保持背景
 
     def test_empty_extents(self):
         self.write([])
@@ -290,7 +293,7 @@ class NodeTests(unittest.TestCase):
         self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.jpg').is_file())
 
     def test_invalid_extent_is_logged_and_recorded(self):
-        self.write([extent('E0_B0', [100, 100], 0), extent('E0_B1', [140, 100], 64)])
+        self.write([extent('E0_B0', [100, 100], 0), extent('E0_B1', [140, 100], 80)])
         with self.assertLogs('map_preprocess.degradation_fusion', level='WARNING'):
             summary = df.run_degradation_fusion(self.manifest_path, self.config)
         self.assertEqual((summary['region_count'], summary['rejected_count']), (1, 1))

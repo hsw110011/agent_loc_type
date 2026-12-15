@@ -488,12 +488,12 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(update, {'localization_recommendation': {'status': 'skipped', 'reason': 'node8_skipped'}})
 
     def test_integration_node8_to_node9_to_manifest(self):
-        extent = lambda block, xy: {'block_id': block, 'global_xy': xy, 'review_type': 'semantic', 'status': 'completed', 'skip_reason': None, 'max_size_m': 64,
-                                    'tiers': [{'size_m': 64, 'state': '退化', 'degradation_type': '退化'}]}
+        extent = lambda block, xy, size=64: {'block_id': block, 'global_xy': xy, 'review_type': 'semantic', 'status': 'completed', 'skip_reason': None, 'max_size_m': size,
+                                             'tiers': [{'size_m': size, 'state': '退化', 'degradation_type': '退化'}]}
         extents_path = self.manifest_path.parent/'degradation_extents.json'
         self.manifest['files'] = {'degradation_extents': str(extents_path)}
         write_json(self.manifest_path, self.manifest)
-        write_json(extents_path, {'resolution_m_per_px': .5, 'extents': [extent('E0_B0', [200, 200]), extent('E0_B1', [250, 200]), extent('E5_B0', [800, 600])]})
+        write_json(extents_path, {'resolution_m_per_px': .5, 'extents': [extent('E0_B0', [200, 200]), extent('E0_B1', [250, 200]), extent('E5_B0', [800, 600], 80)]})
         state = {'manifest_path': str(self.manifest_path), 'task_id': 't', 'output_dir': str(self.manifest_path.parents[1]), 'vlm_expansion': {'status': 'completed'}}
         progress = NodeProgress()
         update = _run_node(state, df.fuse_degraded_patches, progress, progress.add('fuse_degraded_patches'), config=self.config)

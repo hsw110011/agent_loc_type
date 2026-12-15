@@ -51,6 +51,31 @@ def patches_from_extents(extents: list[dict], resolution: float) -> tuple[list[d
     return patches, excluded, not_degraded
 
 
+def _bbox_polygon(bbox: list) -> dict:
+    """用最大外接矩形 [xmin, ymin, xmax, ymax] 构造 GeoJSON Polygon。"""
+    x0, y0, x1, y1 = bbox
+    return {'type': 'Polygon', 'coordinates': [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+def _finalize_regions(regions: list[dict], base_size_m: float) -> tuple[list[dict], list[dict]]:
+    """只保留放大（size_m > base_size_m）或由多个 Patch 合并（source_patch_count > 1）的区域，
+    剔除孤立未放大的基础小 Patch；保留区域统一输出最大外接矩形。"""
+    kept, dropped = [], []
+    for region in regions:
+        merged = region['source_patch_count'] > 1
+        expanded = any((p.get('size_m') or 0.) > base_size_m + 1e-6 for p in region['source_patches'])
+        if not (merged or expanded):
+            for patch in region['source_patches']:
+                dropped.append({'patch_id': patch['patch_id'], 'size_m': patch.get('size_m'),
+                                'reason': 'isolated_small_patch'})
+            continue
+        bbox = region['bbox']
+        updated = {**region, 'merged_id': f'Merged_{len(kept)+1}',
+                   'union_polygon': _bbox_polygon(bbox), 'union_area_px2': region['bbox_area_px2']}
+        kept.append(updated)
+    return kept, dropped
+
+
 def union_rings(region: dict) -> list:
     """union_polygon 的多边形列表，每项为 [外环, 洞…]；Node 9 共用。"""
     geometry = region['union_polygon']
@@ -58,7 +83,7 @@ def union_rings(region: dict) -> list:
 
 
 def render_overview(manifest: dict, config: GlobalPreprocessConfig, regions: list[dict], output: Path) -> Path:
-    """全图融合结果：并集按类型半透明填充并描边（洞不填充），青框为原始 Patch，黄框为仅用于索引的外接矩形。"""
+    """全图融合结果：每个保留区域直接按最大外接矩形半透明填充并描边，青框为源 Patch。"""
     from PIL import Image, ImageDraw
     from ..utils.global_render import read_preview
     preview, scale = read_preview(manifest['image'], config)
@@ -73,10 +98,7 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, regions: lis
     for region in regions:
         mask = Image.new('L', image.size, 0)
         painter = ImageDraw.Draw(mask)
-        for exterior, *holes in union_rings(region):
-            painter.polygon(scaled(exterior), fill=110)
-            for hole in holes:
-                painter.polygon(scaled(hole), fill=0)
+        painter.rectangle([value*scale for value in region['bbox']], fill=110)
         image.paste(REGION_COLORS[region['degradation_type']], (0, 0), mask)
     draw = ImageDraw.Draw(image)
     for edge in manifest['edges']:
@@ -84,15 +106,12 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, regions: lis
     for region in regions:
         for patch in region['source_patches']:
             draw.rectangle([value*scale for value in patch['bbox']], outline=PATCH_COLOR, width=1)
-        draw.rectangle([value*scale for value in region['bbox']], outline=BBOX_COLOR, width=width)
-        for rings in union_rings(region):
-            for ring in rings:
-                draw.line(scaled(ring), fill=REGION_COLORS[region['degradation_type']], width=2*width, joint='curve')
+        draw.rectangle([value*scale for value in region['bbox']], outline=REGION_COLORS[region['degradation_type']], width=2*width)
         draw.text((region['bbox'][0]*scale+3, region['bbox'][1]*scale+1), f"{region['merged_id']} n={region['source_patch_count']}",
                   fill='white', font=font, stroke_width=2, stroke_fill='black')
     kinds = sorted({region['degradation_type'] for region in regions})
-    items = [*((REGION_COLORS[kind], kind) for kind in kinds), (PATCH_COLOR, 'source patch'), (BBOX_COLOR, 'bbox (index only)')]
-    layout.save_figure(vi.add_legend(image, items, 'Fused degraded regions (fill = union of confirmed windows)'), output)
+    items = [*((REGION_COLORS[kind], kind) for kind in kinds), (PATCH_COLOR, 'source patch')]
+    layout.save_figure(vi.add_legend(image, items, 'Fused degraded regions (enclosing rectangle of expanded / merged patches)'), output)
     return output
 
 
@@ -118,7 +137,9 @@ def run_degradation_fusion(manifest_path: str | Path, config: GlobalPreprocessCo
     if bridge_patches:
         patches = [*patches, *bridge_patches]
     result = fuse_patches(patches, allowed_types=config.degradation_fusion_types, cross_type=config.degradation_fusion_cross_type)
-    excluded, rejected, regions = skipped+result['excluded'], result['rejected'], result['regions']
+    base_size_m = float((manifest.get('config') or {}).get('block_size_m') or config.block_size_m)
+    regions, dropped_small = _finalize_regions(result['regions'], base_size_m)
+    excluded, rejected = skipped+result['excluded']+dropped_small, result['rejected']
     for item in rejected:
         logger.warning('Node 8：丢弃无效 Patch %s（%s）', item.get('patch_id'), item['reason'])
     task_dir = layout.task_dir_of_manifest(manifest_path)
@@ -130,7 +151,7 @@ def run_degradation_fusion(manifest_path: str | Path, config: GlobalPreprocessCo
         write_json(output, {'pipeline_version': PIPELINE_VERSION, 'task_id': manifest.get('task_id'), 'image': manifest['image']['path'], 'resolution_m_per_px': resolution,
                             'coordinate_system': 'global_pixel', 'overlap_rule': 'strict_positive_area',
                             'fusion_types': list(config.degradation_fusion_types), 'cross_type': config.degradation_fusion_cross_type,
-                            'meaning': 'union_polygon 是已确认窗口的并集；bbox 仅用于裁剪、索引和可视化，其中超出并集的部分未经验证',
+                            'meaning': '仅保留放大或合并后的退化区域（剔除孤立未放大的基础小 Patch）；union_polygon 与 bbox 均为最大外接矩形',
                             'count': len(regions), 'regions': regions, 'excluded': excluded, 'rejected': rejected,
                             'not_degraded': not_degraded})
         summary = {'status': 'completed', 'pipeline_version': PIPELINE_VERSION, 'patch_count': sum(region['source_patch_count'] for region in regions),
