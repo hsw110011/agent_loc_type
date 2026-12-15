@@ -95,7 +95,7 @@ def save_block_visuals(directory: Path, rgb: np.ndarray, labels: np.ndarray, rel
 
 # 全局退化图：块按退化类型半透明填色。
 DEGRADATION_RGB = {'both': (230, 0, 0), 'semantic': (255, 150, 0), 'height': (0, 110, 255)}
-DEGRADATION_LABEL = {'both': 'semantic + height degraded', 'semantic': 'semantic degraded (little road, mostly plant)',
+DEGRADATION_LABEL = {'both': 'semantic + height degraded', 'semantic': 'semantic degraded (little road, dense tree canopy)',
                      'height': 'height degraded (DSM: flat or below road)'}
 
 

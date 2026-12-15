@@ -151,7 +151,14 @@ def _block_features(block: dict, semantic: dict, dsm: np.ndarray | None, config:
                                            min_tree=config.feature_semantic_min_tree_pct)
     paths = None
     if vis_dir is not None and rgb is not None:
-        paths = save_block_visuals(vis_dir/block['block_id'], rgb, labels, height['_relative'] if height else None,
+        vis_labels = labels
+        raw = semantic.get('raw_labels')
+        if raw is not None and raw.shape == labels.shape:
+            tree_mask = (raw == bf.RAW_TREE_ID) & (labels != bf.IGNORE)
+            if tree_mask.any():
+                vis_labels = labels.copy()
+                vis_labels[tree_mask] = bf.TREE
+        paths = save_block_visuals(vis_dir/block['block_id'], rgb, vis_labels, height['_relative'] if height else None,
                                    tuple(config.feature_dsm_height_bands_m), config.feature_height_vis_max_m,
                                    config.feature_vis_max_side, raw_dsm=dsm)
     return _round(features), paths
@@ -251,8 +258,8 @@ def run_block_features(manifest_path: str | Path, config: GlobalPreprocessConfig
                 title=("degraded blocks (semantic + height)" if config.analysis == "both" else
                        f"degraded blocks (height: {bf.band_labels(tuple(config.feature_dsm_height_bands_m))[0]} > {config.feature_height_flat_min_pct:g}% "
                        f"or below road > {config.feature_height_below_max_pct:g}%)" if dsm else
-                       f"degraded blocks (no DSM, semantic only: road < {config.feature_semantic_max_road_pct:g}% & plant > "
-                       f"{config.feature_semantic_min_plant_pct:g}%)"))
+                       f"degraded blocks (no DSM, semantic only: road < {config.feature_semantic_max_road_pct:g}% & tree > "
+                       f"{config.feature_semantic_min_tree_pct:g}% & plant > {config.feature_semantic_min_plant_pct:g}%)"))
         degraded = lambda key: sorted(b['block_id'] for b in blocks if b['features']['degradation'][key])
         summary = {'status': 'completed', 'pipeline_version': PIPELINE_VERSION, 'implemented': True, 'block_count': len(blocks),
                    'input_region': 'block valid_global_bbox (block cropped to image; no padding); context not used',
