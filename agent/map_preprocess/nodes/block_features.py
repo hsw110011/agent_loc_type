@@ -99,11 +99,14 @@ def _degradation(features: dict, flat_min: float = 90., below_max: float = 70.,
     tree_pct = features.get('tree_pct')
     if judge_semantic is None:
         judge_semantic = not has_dsm
-    tree_ok = tree_pct is None or min_tree <= 0 or tree_pct > min_tree
-    semantic = None if not pct or not judge_semantic else bool(
-        pct['road'] < max_road and tree_ok and (
-            pct['plant'] > min_plant
-            or (pct['building'] > 25. and pct['plant'] > 30. and pct['plant']+pct['building'] > min_clutter)))
+    if tree_pct is not None and min_tree > 0:
+        semantic = None if not pct or not judge_semantic else bool(
+            pct['road'] < max_road and tree_pct > min_tree)
+    else:
+        semantic = None if not pct or not judge_semantic else bool(
+            pct['road'] < max_road and (
+                pct['plant'] > min_plant
+                or (pct['building'] > 25. and pct['plant'] > 30. and pct['plant']+pct['building'] > min_clutter)))
     bands, stats = features.get('height_band_pct'), features.get('height_stats')
     flat_pct = next(iter(bands.values())) if bands else None
     # 低于路面只看阶跃低于（隔着台阶的低处）；缓坡低于已计入最低段
@@ -259,7 +262,7 @@ def run_block_features(manifest_path: str | Path, config: GlobalPreprocessConfig
                        f"degraded blocks (height: {bf.band_labels(tuple(config.feature_dsm_height_bands_m))[0]} > {config.feature_height_flat_min_pct:g}% "
                        f"or below road > {config.feature_height_below_max_pct:g}%)" if dsm else
                        f"degraded blocks (no DSM, semantic only: road < {config.feature_semantic_max_road_pct:g}% & tree > "
-                       f"{config.feature_semantic_min_tree_pct:g}% & plant > {config.feature_semantic_min_plant_pct:g}%)"))
+                       f"{config.feature_semantic_min_tree_pct:g}%)"))
         degraded = lambda key: sorted(b['block_id'] for b in blocks if b['features']['degradation'][key])
         summary = {'status': 'completed', 'pipeline_version': PIPELINE_VERSION, 'implemented': True, 'block_count': len(blocks),
                    'input_region': 'block valid_global_bbox (block cropped to image; no padding); context not used',
