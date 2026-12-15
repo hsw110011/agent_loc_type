@@ -11,7 +11,9 @@
 | `block_review/semantic/`、`block_review/height/` | Node 6 退化块复核的两套独立 prompt 系统（prompt/skill/rule/schema），由 `agent/map_preprocess/nodes/vlm_review.py` 调用 |
 | `scene_type/` | Node 1b 整图道路结构（结构化/非结构化）判断的 prompt 系统（prompt/skill/schema），程序 `decide_scene` 映射到 MaGRoad 权重，由 `agent/map_preprocess/nodes/scene_type.py` 调用 |
 | `block_expansion/` | Node 7 退化区域尺寸扩展的 prompt 系统：按支路的 prompt/skill，共用的多尺寸 rule/schema；核心判据和字段复用 `block_review`，多尺寸 Rule 另提供当前支路的环带与整窗判据，由 `agent/map_preprocess/nodes/vlm_expansion.py` 调用 |
+| `occlusion_bridge/` | Node 3b 树冠遮挡双口对角裁剪连通判断的 prompt 系统（prompt/skill/rule/schema），由 `agent/map_preprocess/nodes/vlm_occlusion_bridge.py` 调用 |
 | `localization_recommendation/` | Node 9 从俯视 RGB 推测车端几何约束并推荐辅助定位方式的 prompt 系统（prompt/skill/rule/schema），由 `agent/map_preprocess/nodes/localization_recommendation.py` 调用 |
+| `landmark_matching/` | 默认 50 m × 50 m。前视分析后，VLM 对照北向遥感图核验全图、弯向及路侧地物，直道追加纵向锚点核验，直接输出位置和航向。程序只换算坐标和评估误差，详见[定位说明](../landmark_matching/README.md)。 |
 | `parallel_vlm.py`、`loc_type_sys/` | 后续定位评估接口，配置未补齐，当前预处理不调用 |
 | `.env.example` | 环境变量示例，不自动加载 |
 
@@ -45,7 +47,7 @@ CUDA_HOME=/usr/local/cuda-12.4 TORCH_CUDA_ARCH_LIST=8.6 MAX_JOBS=16 \
 
 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `VLM_MODEL_ROOT` | `qwen3827b-exl3-dflash2` | 模型项目根目录（含 `models/`） |
+| `VLM_MODEL_ROOT` | `../models/qwen3827b-exl3-dflash2`（不存在时回退 `qwen3827b-exl3-dflash2`） | 模型项目根目录（含 `models/`） |
 | `VLM_PYTHON` | 当前 Python（`sys.executable`） | 服务进程解释器；默认与 Agent 同一环境 |
 | `VLM_MODEL_PATH` / `VLM_DRAFT_PATH` | `<root>/models/qwen38-27b-exl3` / 并行关闭，串行使用配套 DFlash2 | 目标/草稿模型；`VLM_DRAFT_PATH=none` 显式关闭投机解码 |
 | `VLM_CACHE_TOKENS` | 五路默认 73728；一至三路默认 32768 | KV cache 总 token（各请求共享显存空间，模型输入和输出各自独立）；缓存不足时请求排队 |
@@ -63,16 +65,16 @@ CUDA_HOME=/usr/local/cuda-12.4 TORCH_CUDA_ARCH_LIST=8.6 MAX_JOBS=16 \
 
 Node 9 schema v3 分别记录 LIO 和轮速适用性，以及 GPS 的天空开阔程度和遮挡或反射线索。推荐按 LIO、轮速、GPS 的顺序校验。LIO 根据沿路的稳定几何选型，树荫和遮挡不参与评分。推荐理由须对应本区域已记录的图像证据。
 
-`block_review` 的语义 schema 为 v11，高程为 v12。两条支路都返回图像证据、逐字段置信度及 `verdict`。程序校验数据可用性和证据引用后采用 `verdict.result` 作为退化结论。历史上没有 `verdict` 的结果仍可按旧规则解释。
-语义关注类别占比、道路边界、类别侵入和直道沿路语义重复；高程关注高出结构分布及直道两侧持续相似的高度分布。
-两套新增 `road_geometry`、`longitudinal_structure` 中文枚举，派生 `degradation_type` 区分退化、纵向退化、不退化与未知；不判断雷达实际可见性或定位切换。
+`block_review` 的语义 schema 为 v12，高程为 v13。两条支路都返回图像证据、逐字段置信度及 `verdict`。程序校验数据可用性和证据引用后采用 `verdict.result` 作为退化结论。历史上没有 `verdict` 的结果仍可按旧规则解释。
+语义关注类别占比、道路边界与主路带大段受损/侵入（存在完整连续语义道路、仅局部极短树枝缺口不触发退化）；高程关注可通行区周围高出结构清晰度与分布。
+派生 `degradation_type` 区分退化、不退化与未知；不判断雷达实际可见性或定位切换。
 未知数据不归为正常；建筑占比不再自动豁免。详见 [Node 6 说明](../map_preprocess/README.md#node-6退化块-vlm-复核vlm_review_blocks)。
 
 `matched_reasons` 仅记录最终确认退化的原因；`candidate_reasons` 保留未确认候选，`consistency_failures` 记录局部矛盾。场景类型从支持通行结论的有效地面类型中选取。
 
 Node 6 输入先统一裁去地图外区域，允许长方形；范围、横纵比例尺和中心位置随实际图像发送。地图内部原始无数据仍保留，具体字段见 Node 6 输入说明。
 
-正式流程的 75 m 基准框来自 Node 4 沿道路拓扑按 48.75 m 弧长步长布出的框。Node 5 按阈值筛选候选块，Node 6 独立复核候选块的对应支路。
+正式流程的 40 m 基准框来自 Node 4 沿道路拓扑按 26 m 弧长步长布出的框。Node 5 按阈值筛选候选块（语义分支含 `tree > 70%` 树冠遮挡初筛），Node 6 独立复核候选块的对应支路。
 
 Node 6 的 `<type>_input.json` 仅包含标识及图像说明（semantic、height 各三图），几何与统计留在 `<type>_metadata.json`。请求正文只给实际覆盖宽高及颜色解释，完整 Schema 通过结构化输出参数传入。
 

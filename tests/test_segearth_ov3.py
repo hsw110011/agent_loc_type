@@ -16,7 +16,7 @@ from agent.map_preprocess.nodes.block_features import _model_fingerprint
 from agent.map_preprocess.utils.block_features import semantic_labels
 from agent.perception_config import SegEarthOV3Config, load_perception_config
 from percection_tool.segearth_ov3.import_model import sha256
-from percection_tool.segearth_ov3.inference import (BUILDING, PLANT, PROMPT_LABELS, PROMPTS, ROAD, SegEarthOV3Segmenter, blend_weights,
+from percection_tool.segearth_ov3.inference import (BUILDING, OTHER, PLANT, PROMPT_LABELS, PROMPTS, ROAD, SegEarthOV3Segmenter, blend_weights,
                                                     expand_prompts, score_to_confidence, window_starts)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -45,11 +45,12 @@ def constant(query, value=.9):
 
 
 class SegEarthOV3PredictionTest(unittest.TestCase):
-    def test_every_prompt_maps_to_one_of_three_classes(self):
+    def test_every_prompt_maps_to_valid_class(self):
         self.assertEqual(len(PROMPTS), len(PROMPT_LABELS))
-        self.assertEqual(set(PROMPT_LABELS), {ROAD, BUILDING, PLANT})
+        self.assertEqual(set(PROMPT_LABELS), {ROAD, BUILDING, PLANT, OTHER})
         self.assertNotIn('background', ' '.join(PROMPTS))
-        self.assertNotIn('water', ' '.join(PROMPTS))
+        for word in ('parking lot', 'parking', 'sidewalk', 'walkway', 'footpath', 'car', 'water', 'river'):
+            self.assertEqual(PROMPT_LABELS[ROWS[QUERIES.index(word)]], OTHER, word)
         image = np.full((20, 20, 3), 100, np.uint8)
         for query, row in enumerate(ROWS):
             mask = run_cpu(tool_with_scores(constant(query)), image)['mask']
@@ -65,11 +66,11 @@ class SegEarthOV3PredictionTest(unittest.TestCase):
         mask = run_cpu(tool_with_scores(scores), np.full((16, 16, 3), 9, np.uint8))['mask']
         self.assertTrue((mask == 0).all())
 
-    def test_low_score_still_takes_best_of_three_classes(self):
+    def test_low_score_still_takes_best_class(self):
         image = np.full((16, 16, 3), 9, np.uint8)
         low = run_cpu(tool_with_scores(constant(ROAD_QUERY, .03)), image)
         self.assertTrue((low['mask'] == ROAD).all())
-        self.assertEqual(low['metadata']['classes'], ['road', 'building', 'plant'])
+        self.assertEqual(low['metadata']['classes'], ['road', 'building', 'plant', 'other'])
 
     def test_confidence_range_never_triggers_pipeline_other(self):
         self.assertAlmostEqual(float(score_to_confidence(np.array(.03), .1)), .5)

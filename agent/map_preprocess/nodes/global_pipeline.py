@@ -195,8 +195,9 @@ def _padded_border_mask(rgb: np.ndarray, valid_mask: np.ndarray, margin_px: int 
 
 
 def _topology_from_masks(state: PreprocessState, config: GlobalPreprocessConfig, semantic_segmenter) -> tuple:
-    """掩码拓扑：MaGRoad 概率上采样到原图后直接生成路网；不使用 MaGRoad 的稀疏图。"""
+    """掩码拓扑：以整图语义道路为底，结合受限树冠闭运算与门控 MaGRoad 概率生成路网；不使用 MaGRoad 的稀疏图。"""
     import cv2
+    from .semantic_roads import whole_image_raw_semantic, whole_image_semantic
     from ..utils import road_topo
     from . import road_topo_cache as topo_cache
     logger = logging.getLogger(f"map_preprocess.{state['task_id']}")
@@ -210,31 +211,45 @@ def _topology_from_masks(state: PreprocessState, config: GlobalPreprocessConfig,
     metadata = state['image']
     geotiff = state['image_path'] if 'crs' in metadata and 'transform' in metadata else None
     out_dir, vis_dir = layout.state_dir(state['output_dir'])/'road_topo', layout.figure(state['output_dir'], 'road_topo_stages')
-    # 拓扑只依赖 MaGRoad 概率和 road_topo 参数/代码：同一输入再次运行直接读缓存（见 road_topo_cache.py）
-    key = topo_cache.cache_key(state, config, geotiff is not None)
+    # 拓扑依赖 MaGRoad 概率、整图语义和 road_topo 参数/代码：同一输入再次运行直接读缓存（见 road_topo_cache.py）
+    key = topo_cache.cache_key(state, config, semantic_segmenter, geotiff is not None)
     cached = topo_cache.load(config, key, out_dir, vis_dir, logger) if key else None
+    semantic_hit = None
     if cached is not None:
         source, records, removed = cached
     else:
-        # 中性占位仅传递原图有效范围，排除 GeoTIFF 无效区及与外边缘连通的纯白/纯黑填充边。
-        labels = np.full(size[::-1], 3, dtype=np.uint8)
+        labels, _, semantic_info = whole_image_semantic(state, config, semantic_segmenter, logger)
+        semantic_hit = semantic_info['cache_hit']
+        raw_labels = None
+        if config.cache_enabled and state.get('input_sha256') and (semantic_info.get('cache_hit') or semantic_info.get('has_raw_labels')):
+            raw_labels, _ = whole_image_raw_semantic(state, config, semantic_segmenter, logger)
+        if labels.shape != size[::-1]:
+            labels = cv2.resize(labels, size, interpolation=cv2.INTER_NEAREST)
+        else:
+            labels = labels.copy()
+        if raw_labels is not None:
+            raw_labels = cv2.resize(raw_labels, size, interpolation=cv2.INTER_NEAREST) if raw_labels.shape != size[::-1] else raw_labels.copy()
+        # 排除 GeoTIFF 无效区及与外边缘连通的纯白/纯黑填充边，避免拼接缝产生假道路。
         with open_image(state['image_path'], config.pillow_max_image_pixels) as image:
             bbox = [0, 0, *size]
             margin_px = max(2, round(settings.preprocess.close_m/resolution))
             padded = _padded_border_mask(image.read(bbox), image.valid_mask(bbox), margin_px=margin_px)
             labels[padded] = settings.classes.nodata_id
+            if raw_labels is not None:
+                raw_labels[padded] = settings.classes.nodata_id
         probability = np.load(path, allow_pickle=False).astype(np.float32)
         if probability.shape != size[::-1]:
             probability = cv2.resize(probability, size, interpolation=cv2.INTER_LINEAR)
         source, records, removed = road_topo.run_arrays(probability, labels, resolution, out_dir, settings,
-            geotiff=geotiff, vis_out=vis_dir, log=logger.info, road_only=True)
-        del labels, probability
+            geotiff=geotiff, vis_out=vis_dir, log=logger.info, fusion_mode='gated_union', raw_semantic=raw_labels)
+        del labels, raw_labels, probability
         if key:
             topo_cache.save(config, key, state['image_path'], (source, records, removed), out_dir, vis_dir, logger)
     graph = road_topo.to_pipeline_graph(source, resolution, size)
     stats = {'road_topo': {'steps': [{k: v for k, v in r.items() if k != 'detail'} for r in records],
                            'cache_hit': cached is not None, 'cache_key': key[:24] if key else None,
-                           'source': 'magroad_only', 'after': roads.graph_stats(graph)}}
+                           'semantic_cache_hit': semantic_hit,
+                           'source': 'magroad_semantic_gated_union', 'after': roads.graph_stats(graph)}}
     if config.road_max_shared_gap_m > 0:
         stats['crowded_junctions'] = {'splits': road_refine.split_crowded_junctions(graph, config.road_max_shared_gap_m, resolution, config.road_max_node_degree),
                                       'after': roads.graph_stats(graph)}
@@ -462,6 +477,12 @@ def build_blocks_and_groups(state: PreprocessState, *, config: GlobalPreprocessC
                                     'block_features')}}
     if dedup_stats is not None:
         manifest['dedup_stats'] = dedup_stats
+    if bridge := state.get('vlm_occlusion_bridge'):
+        manifest['extensions']['vlm_occlusion_bridge'] = bridge
+        if bridge.get('results_file'):
+            manifest['files']['occluded_road_bridges'] = bridge['results_file']
+        if bridge.get('overview_path'):
+            manifest['files']['occlusion_bridges_overview'] = bridge['overview_path']
     debug_paths = {}
     if config.debug:
         for identifier in config.debug_block_ids:
@@ -495,7 +516,8 @@ def refresh_global_manifest(state: PreprocessState) -> dict:
     manifest = read_json(state['manifest_path'])
     if state.get('pipeline_version') is not None:
         manifest['pipeline_version'] = state['pipeline_version']
-    for name in ('semantic_features', 'elevation_features', 'vlm_candidate_detection', 'block_features'):
+    for name in ('semantic_features', 'elevation_features', 'vlm_candidate_detection', 'block_features',
+                 'vlm_occlusion_bridge'):
         if name in state:
             manifest['extensions'][name] = state[name]
     # 本节点自身的快照在返回后才写入；node_state_path 预先给出它的编号。

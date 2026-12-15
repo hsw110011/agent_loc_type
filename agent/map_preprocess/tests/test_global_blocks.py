@@ -126,7 +126,7 @@ class GlobalTests(unittest.TestCase):
         self.assertEqual(snapshots[-1], f'{len(snapshots):02d}_refresh_global_manifest.json')
         self.assertEqual(sorted(manifest['files']['node_states']), [p[:-5] for p in snapshots])
         figures = {p.name for p in (directory/'visualization').iterdir()}
-        self.assertTrue({'01_road_cleaning.png', '02_road_topology.png', '04_blocks_final.png'} <= figures)
+        self.assertTrue({'01_road_cleaning.jpg', '02_road_topology.jpg', '04_blocks_final.jpg'} <= figures)
         self.assertFalse((directory/'tiles').exists())
         self.assertFalse((directory/'debug_blocks').exists())
         self.assertNotIn('blocks', state)

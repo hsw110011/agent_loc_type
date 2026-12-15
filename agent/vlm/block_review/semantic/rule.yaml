@@ -2,7 +2,7 @@
 # when 的不同字段为 AND，同一字段列表为 OR；degradation_decision 首条命中决定最终结论，一致性约束同时检查。
 # candidate_reasons 是候选；matched_reasons 仅记录最终确认的退化原因。
 review_type: semantic
-schema_version: 11
+schema_version: 12
 scale: 按图像说明的实际宽高换算米制距离，以给出的观察中心为基准
 confidence:
   levels:
@@ -19,64 +19,33 @@ data:
     不确定: 无法确认异常是否影响判读
   note: 能看清道路被错分时应按语义结构损失评估，不因错分直接判数据不可用
 degradation:
-  shade: 路带遇树荫遮挡时按两端走势推断位置并照常判断，遮挡本身不是选「不确定」的理由；深灰无数据不计作非道路覆盖
+  shade: 核心任务是判断「树冠/树荫遮挡是否侵入道路」。语义图已区分深绿色树木/树冠（可遮挡道路）与浅绿色草地/农田（低矮不遮挡）。遇树荫遮挡时按两端走势推断路带位置并照常判断，深灰无数据不计作非道路覆盖
   dominant_class: 仅作记录，选道路/建筑/植被中面积最大者（难分选“混合”，不可读选“不确定”）
   dominance:
-    明显占优: 单一类别大面积压倒其它类别（按可见面积与分布独立判断，不设固定百分比）
+    明显占优: 树木/树冠等单一非道路类别大面积压倒其它类别（仅低矮草地/农田环绕清晰道路不作为遮挡依据）
     无单类明显占优: 多类有明确分布，无单类压倒
     不确定: 有效区域不足或缺失
   road_boundary:
-    清晰: 道路与周边植被/建筑边界清楚完整（无建筑本身不算退化）
-    模糊: 边界碎裂、类别混杂、路带难辨
-    消失: 有效区内无成形道路边界（如几乎全为同类）
+    清晰: 主体道路语义形态完整、与周边树冠/草地/建筑边界清楚可辨（周边仅为浅绿草地/农田，或偶有极短局部树枝缺口本身不算退化）
+    模糊: 道路被深绿树冠或树荫大段遮挡、边界碎裂、主道路带难辨
+    消失: 有效区内道路被树冠/树荫完全覆盖或无成形道路边界
     不确定: 关键处无数据、不可读或 RGB 路带缺少接续依据
   road_intrusion:
-    存在: 同位置对照确认可见或可靠推断的 RGB 路带被非道路标签明显压窄、截断或缺失（树冠遮挡段记为道路标签缺失，不断言地面有植被侵入）
-    无: 可比路带标签完整，无明显压窄/截断/覆盖（正常路旁地物与孤立噪点不计）
+    存在: 同位置对照确认 RGB 主路带在较长路段（如连续超过约 8–10 m，或占图内主路明显比例）被深绿树冠或树荫明显遮挡、压窄、截断或缺失，导致语义道路不再连续完整（记为树冠/树荫遮挡导致道路标签缺失）
+    无: 主体道路在语义图中绝大部分连续完整、可清楚辨认完整道路形态，或周边仅为浅绿草地/农田而无树冠/树荫遮挡侵入路面（仅 1–2 处短于约 8 m 的局部树枝阴影缺口、两端红带清晰对齐及正常路旁地物不计为侵入）
     不确定: 关键处既无法确认 RGB 接续也无法完成同位置对照，且他处无明确覆盖证据
-  road_geometry:
-    明显直线: RGB 可辨道路贯穿区域呈清楚连续直线（可参考上下文走向）
-    非直线: 道路明显弯曲、转折或有路口分支
-    不适用: 已确认广场/场院等非线状可通行区
-    不确定: 证据冲突无法判断
-  longitudinal_structure:
-    重复: 沿路方向三类类别、排列与空间结构高度重复（如连续相似绿带或重复建筑排布；单看两侧颜色相同或同缺道路标签不足以确认）
-    有变化: 沿路有明确类别转换、排列间断、路口或其它结构变化
-    不适用: 已确认无线状道路（不得代替看不清）
-    不确定: 缺少两处可比语义结构
   verdict:
-    order: 先查数据可用性 → 路带侵入/受损 → 单类占优且边界受损 → 直道沿路重复 → 确认不退化或证据不足
-    退化: 任一满足：①road_intrusion=存在（不要求单类占优，但边界消失本身不证明侵入）；②单类明显占优且 road_boundary 为模糊或消失
-    纵向退化: 明显直线且沿路结构高度重复（边界清晰不能豁免）
-    不退化: 路带完整无侵入、边界清晰，且有证据排除纵向重复（单类大或笔直本身不触发退化；无法排除重复时不能仅凭边界清晰判不退化）
+    order: 先查数据可用性 → 区分深绿树冠遮挡与浅绿草地 → 主道路是否被树冠/树荫大段遮挡侵入 → 确认不退化或证据不足
+    退化: 任一满足：①road_intrusion=存在（主路带在较长路段被树冠/树荫遮挡侵入导致语义道路缺失/截断）；②树冠等单类明显占优且导致 road_boundary 为模糊或消失
+    不退化: 存在完整、连续可辨的语义道路且边界清晰，或周边仅为草地/农田无树冠遮挡侵入道路（仅偶有极短局部树枝缺口不触发退化）
     证据不足: data_status 为不可用/不确定、data_confidence=低，或关键对照缺失/矛盾且其余证据不足以独立支持结论
   evidence_refs:
-    mapping: R1–R3 对应 road_comparisons；E 对应 evidence 中单类占优且边界受损证据；A1–A2 对应 longitudinal_comparisons 两处不同沿路位置
-    rule: 明确结论须引用对应已填结构证据（纵向退化须同时引 A1、A2）；证据不足可留空并写明缺项
+    mapping: R1–R3 对应 road_comparisons；E 对应 evidence 中单类占优且边界受损证据
+    rule: 明确结论须引用对应已填结构证据；证据不足可留空并写明缺项
 consistency_checks:
   object: 对低置信度处理后的有效值检查；未知或不确定不构成确定冲突。命中时仅将 invalidate 中的字段改为不确定，其它字段继续判定；consistency_check 及 consistency_failures
     仅记录检查状态和冲突。
-  rules:
-  - when:
-      road_geometry:
-      - 不适用
-      longitudinal_structure:
-      - 重复
-      - 有变化
-    invalidate:
-    - road_geometry
-    - longitudinal_structure
-    reason: incompatible_longitudinal_applicability
-  - when:
-      road_geometry:
-      - 明显直线
-      - 非直线
-      longitudinal_structure:
-      - 不适用
-    invalidate:
-    - road_geometry
-    - longitudinal_structure
-    reason: incompatible_longitudinal_applicability
+  rules: []
 preprocess:
 - 除 data_status 及仅记录字段外，支持不确定选项的判定字段在 <字段名>_confidence=低 时视为 不确定；其余字段照常参与判定
 - data_status 与 data_confidence 不做替换，由 degradation_decision 的数据质量前置规则处理
@@ -110,31 +79,10 @@ degradation_decision:
   reason: dominant_class_obscures_road
   degradation_type: 退化
 - when:
-    road_geometry:
-    - 明显直线
-    longitudinal_structure:
-    - 重复
-  result: true
-  reason: longitudinal_repetition
-  degradation_type: 纵向退化
-- when:
     road_boundary:
     - 清晰
     road_intrusion:
     - 无
-    road_geometry:
-    - 非直线
-    - 不适用
-  result: false
-  reason: clear_semantic_separation
-  degradation_type: 不退化
-- when:
-    road_boundary:
-    - 清晰
-    road_intrusion:
-    - 无
-    longitudinal_structure:
-    - 有变化
   result: false
   reason: clear_semantic_separation
   degradation_type: 不退化

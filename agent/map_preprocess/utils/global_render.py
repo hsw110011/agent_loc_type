@@ -2,6 +2,7 @@
 from pathlib import Path
 from PIL import Image, ImageDraw
 from ..io import open_image, resolve_path
+from ..output_layout import save_figure
 
 
 def read_preview(image: dict, config) -> tuple[Image.Image, float]:
@@ -37,7 +38,7 @@ def render_global(image: dict, output: str | Path, config, *, edges=(), dropped=
         draw.text((x*scale, y*scale), block['block_id'], fill=(255, 220, 0))
     path = resolve_path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
-    preview.save(path)
+    save_figure(preview, path)
     return str(path)
 
 
@@ -80,7 +81,7 @@ def render_block_layout(image: dict, output: str | Path, config, *, edges=(), bl
     ImageDraw.Draw(canvas).text((10, 8), title, fill='black', font=head)
     path = resolve_path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(path)
+    save_figure(canvas, path)
     return str(path)
 
 
@@ -141,5 +142,5 @@ def render_road_topology(image: dict, output: str | Path, config, *, edges=(), n
             x += 48+int(legend.textlength(label, font=head))+30
     path = resolve_path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(path)
+    save_figure(canvas, path)
     return str(path)

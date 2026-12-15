@@ -15,10 +15,8 @@ branch_checks:
   semantic:
     same_position: 追踪路带从内框到环带的接续并核对同位置道路标签；可接续路带压窄/截断/缺失支持退化，仅增植被或遮挡不足以确认。
     class_layout: 结合整窗看单类是否仍占优且道路边界受损；新增类别须形成可辨布局或边界才改善区分度。
-    longitudinal: 明显直道上比较框内两处不同沿路位置；仍高度重复才支持纵向退化。
   height:
     height_layout: 对照整窗路面与周边 DSM 颜色，判断新增高出结构是否足以改变整窗高程区分度；仍稀少或缺失则支持退化。
-    longitudinal: 近似直道上比较框内两处不同沿路位置的高度轮廓与排列；端点同色饱和不能证明平坦或重复。
     overhead_occlusion: 俯视遮挡只记失配风险；关键结构被遮且余证不足时填「证据不足」。
 confidence: 各档独立填字段置信度，含义沿用核心 Rule
 evidence:
@@ -26,7 +24,6 @@ evidence:
   sentence: 每档一句中文说明新增范围出现了什么及其对整窗判断的影响，不复制上一档
 stop:
   退化: 继续下一有效档位
-  纵向退化: 同退化，继续下一有效档位
   不退化: 立即停止，保留上一档尺寸
   证据不足: 舍弃当前档，保留上一档尺寸，不跳过继续扩大
   最大有效档位: 到达后停止
@@ -48,5 +45,4 @@ reason_labels:
   vlm_verdict: VLM 根据当前窗口的图像证据给出的退化结论
   road_intrusion: RGB 路带在同位置语义图中被非道路类别明显压窄、截断或覆盖
   dominant_class_obscures_road: 单类大面积占优且道路边界模糊或消失
-  longitudinal_repetition: 直道沿路结构持续重复
   low_height_distinctiveness: 周围明显高出结构稀少或缺失

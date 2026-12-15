@@ -244,7 +244,7 @@ class NodeTests(unittest.TestCase):
     def two_regions(self) -> list[dict]:
         return self.write_regions([{'patch_id': 'A', 'bbox': [100, 100, 200, 200], 'degradation_type': 'degradation'},
                                    {'patch_id': 'B', 'bbox': [150, 150, 250, 250], 'degradation_type': 'degradation'},
-                                   {'patch_id': 'C', 'bbox': [600, 400, 700, 500], 'degradation_type': 'longitudinal_degradation'}])
+                                   {'patch_id': 'C', 'bbox': [600, 400, 700, 500], 'degradation_type': 'degradation'}])
 
     def run_node(self, client, **kwargs) -> dict:
         return lr.run_localization_recommendation(self.manifest_path, kwargs.pop('config', self.config), client=client, **kwargs)
@@ -297,7 +297,7 @@ class NodeTests(unittest.TestCase):
         self.assertEqual([r['region_id'] for r in results], [r['merged_id'] for r in regions])
         self.assertEqual([r['recommended_method'] for r in results], ['lidar_inertial_slam', 'gps'])
         self.assertEqual([r['reason'] for r in results], ['Merged_1 周边开阔', 'Merged_2 周边开阔'])
-        self.assertEqual([r['degradation_type'] for r in results], ['degradation', 'longitudinal_degradation'])
+        self.assertEqual([r['degradation_type'] for r in results], ['degradation', 'degradation'])
 
     def test_case6_bbox_is_identical_to_node8_and_node8_file_unchanged(self):
         regions = self.two_regions()
@@ -395,11 +395,11 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(call['schema']['properties']['region_id']['const'], 'Merged_1')
         self.assertEqual(call['system'], SYSTEM['prompt'])
         self.assertEqual(call['thinking'], (False, None))
-        for item in client.calls:  # Merged_2 是 longitudinal_degradation，模型同样不应知道
-            for word in ('degradation_type', 'longitudinal', '纵向退化', '退化类别'):
+        for item in client.calls:  # 模型不应知道退化类别
+            for word in ('degradation_type', '退化类别'):
                 self.assertNotIn(word, item['prompt'])
                 self.assertNotIn(word, read_json(Path(item['images'][0]).parent/'input.json')['image_description'])
-        self.assertEqual([r['degradation_type'] for r in self.output()['regions']], ['degradation', 'longitudinal_degradation'])
+        self.assertEqual([r['degradation_type'] for r in self.output()['regions']], ['degradation', 'degradation'])
 
     def test_image_keeps_roi_aspect_and_marks_true_region(self):
         self.write_regions([{'patch_id': 'A', 'bbox': [100, 100, 200, 200], 'degradation_type': 'degradation'},
@@ -457,7 +457,7 @@ class NodeTests(unittest.TestCase):
         manifest = read_json(self.manifest_path)
         self.assertEqual(manifest['extensions']['localization_recommendation'], summary)
         self.assertIn('localization_recommendations', manifest['files'])
-        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'14_localization_recommendation.png').is_file())
+        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'14_localization_recommendation.jpg').is_file())
         self.assertEqual(self.output()['coordinate_system'], 'global_pixel')
         self.assertEqual(json.loads(json.dumps(self.output())), self.output())
 

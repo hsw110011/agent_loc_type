@@ -1,7 +1,7 @@
 """SegEarth-OV3 重叠滑窗语义分割，滑窗融合与 SegEarth-OV-3/segment_geotiff.py 相同。
 
-只输出三类：mask 为 0 road / 1 building / 2 plant / 255 无效。
-与脚本的差别：不查询 background、water，也不按分数阈值判背景，每个有效像元都归入分数最高的一类。
+输出四类：mask 为 0 road / 1 building / 2 plant / 3 other（含 parking lot / sidewalk / car / water）/ 255 无效。
+与脚本的差别：不查询 background，也不按分数阈值判背景，每个有效像元都归入分数最高的一类。
 """
 from __future__ import annotations
 
@@ -19,12 +19,23 @@ from percection_tool.interfaces import SemanticResult
 if TYPE_CHECKING:
     from agent.perception_config import SegEarthOV3Config
 
-ROAD, BUILDING, PLANT, IGNORE = 0, 1, 2, 255
+ROAD, BUILDING, PLANT, OTHER, IGNORE = 0, 1, 2, 3, 255
 # 同一行内逗号分隔的词是同义提示，取分数最大值后再和其它行比较。
-PROMPTS = ('bareland,barren', 'grass', 'road', 'car', 'tree,forest', 'cropland', 'building,roof,house')
-PROMPT_LABELS = (PLANT, PLANT, ROAD, ROAD, PLANT, PLANT, BUILDING)
-CLASSES = ('road', 'building', 'plant')
-PALETTE_RGB = ((255, 255, 255), (0, 0, 255), (0, 255, 0))
+PROMPTS = (
+    'bareland,barren',
+    'grass',
+    'road',
+    'car',
+    'tree,forest',
+    'cropland',
+    'building,roof,house',
+    'parking lot,parking',
+    'sidewalk,walkway,footpath',
+    'water,river,lake,pond',
+)
+PROMPT_LABELS = (PLANT, PLANT, ROAD, OTHER, PLANT, PLANT, BUILDING, OTHER, OTHER, OTHER)
+CLASSES = ('road', 'building', 'plant', 'other')
+PALETTE_RGB = ((255, 255, 255), (0, 0, 255), (0, 255, 0), (255, 0, 255))
 VENDOR_DIR = Path(__file__).resolve().parent/'vendor'
 
 
@@ -169,12 +180,13 @@ class SegEarthOV3Segmenter:
         covered = totals > 0
         scores[:, covered] /= totals[covered]
         best = scores.max(axis=0)
-        mask = np.asarray(PROMPT_LABELS, dtype=np.uint8)[scores.argmax(axis=0)]
+        raw_mask = scores.argmax(axis=0).astype(np.uint8)
+        mask = np.asarray(PROMPT_LABELS, dtype=np.uint8)[raw_mask]
         threshold = self.settings.score_threshold
         confidence = score_to_confidence(best, threshold)
-        mask[~covered], confidence[~covered] = IGNORE, 0.
+        mask[~covered], raw_mask[~covered], confidence[~covered] = IGNORE, IGNORE, 0.
         valid_pixels = int(covered.sum())
-        return {'mask': mask, 'confidence': confidence, 'metadata': {
+        return {'mask': mask, 'raw_mask': raw_mask, 'confidence': confidence, 'metadata': {
             'model': 'segearth_ov3_sam3', 'classes': list(CLASSES), 'palette_rgb': [list(c) for c in PALETTE_RGB],
             'ignore_index': IGNORE, 'shape': [height, width], 'device': str(self.device),
             'runtime_torch_version': torch.__version__, 'precision': 'bfloat16_autocast',

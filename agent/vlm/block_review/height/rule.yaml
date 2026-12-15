@@ -2,7 +2,7 @@
 # when 的不同字段为 AND，同一字段列表为 OR；degradation_decision 首条命中决定最终结论，一致性约束同时检查。
 # candidate_reasons 是候选；matched_reasons 仅记录最终确认的退化原因。
 review_type: height
-schema_version: 12
+schema_version: 13
 scale: 按图像说明的实际宽高换算米制距离，以给出的观察中心为基准
 confidence:
   levels:
@@ -21,7 +21,6 @@ data:
 degradation:
   questions:
     road_and_surroundings: 路面位置与对应 DSM 颜色？路侧哪些结构明显更高、轮廓是否清楚、面积与分布是否充分？（支撑 relief、raised_structure、height_distinctiveness）
-    along_road: 道路几何如何？比较至少两处沿路位置，两侧高低轮廓与排列是重复还是有变化？（支撑 road_geometry、longitudinal_structure）
     overhead_occlusion: 同位置对照是否显示树冠、桥面等遮挡下层路带？写出位置与表面线索（仅记录失配风险）
   cues:
     raised: 相对可通行地面明显高出的结构（建筑/墙/树冠/边坡），颜色高低以本次图像说明为准；RGB 仅辅助识别，高度以同位置 DSM 颜色为准
@@ -39,49 +38,18 @@ degradation:
     高: 可通行区周围有清楚且面积、分布充分的高出结构（非仅占一小点）
     低: 高出结构极少、仅占一小点、分布稀少或缺失（含大片平地、宽广空地及主要低处且缺高出结构）
     不确定: 缺失、错位或证据冲突
-  road_geometry:
-    近似直线: RGB 可辨道路贯穿区域呈近似直线（可参考上下文）
-    非直线: 道路明显弯曲、转折或有路口分支
-    不适用: 已确认广场/场院等非线状可通行区
-    不确定: 遮挡或证据冲突
-  longitudinal_structure:
-    重复: 近似直道两侧高度颜色、轮廓与分布沿路持续相似或几乎不变（单看一个横截面或仅同色但轮廓有变不足以确认）
-    有变化: 沿路两侧高度分布有可辨变化、间断或不一致
-    不适用: 已确认无线状道路（不得代替看不清）
-    不确定: 沿路关键处缺失、遮挡或证据不足
   verdict:
-    order: 先查数据可用性 → 高出结构是否稀少/缺失 → 近似直道两侧是否沿路重复 → 确认不退化或证据不足
+    order: 先查数据可用性 → 高出结构是否稀少/缺失 → 确认不退化或证据不足
     退化: 有效区内无明显高出结构，或高出结构仅占一小点/分布稀少（即使个别清晰或存在低处，高出不足仍判退化）
-    纵向退化: 近似直道两侧高度轮廓与分布沿路持续重复（高出结构充分不能豁免）
-    不退化: 高出结构清晰且面积分布充分，并有证据排除纵向重复（raised_structure=较弱或无法排除重复时不能判不退化；单凭高值颜色多或 RGB 建筑外观不够）
+    不退化: 高出结构清晰且面积分布充分（raised_structure=较弱时不能判不退化；单凭高值颜色多或 RGB 建筑外观不够）
     证据不足: data_status 为不可用/不确定、data_confidence=低，或关键对照缺失/矛盾且其余证据不足以独立支持结论
   evidence_refs:
-    mapping: H 对应 height_comparisons.road_and_surroundings（overhead_occlusion 仅说明风险）；A1–A2 对应 longitudinal_comparisons 两处沿路位置
-    rule: 明确结论须引用对应已填结构证据（纵向退化须同时引 A1、A2）；证据不足可留空并写明缺项
+    mapping: H 对应 height_comparisons.road_and_surroundings（overhead_occlusion 仅说明风险）
+    rule: 明确结论须引用对应已填结构证据；证据不足可留空并写明缺项
 consistency_checks:
   object: 对低置信度处理后的有效值检查；未知或不确定不构成确定冲突。命中时仅将 invalidate 中的字段改为不确定，其它字段继续判定；consistency_check 及 consistency_failures
     仅记录检查状态和冲突。
   rules:
-  - when:
-      road_geometry:
-      - 不适用
-      longitudinal_structure:
-      - 重复
-      - 有变化
-    invalidate:
-    - road_geometry
-    - longitudinal_structure
-    reason: incompatible_longitudinal_applicability
-  - when:
-      road_geometry:
-      - 近似直线
-      - 非直线
-      longitudinal_structure:
-      - 不适用
-    invalidate:
-    - road_geometry
-    - longitudinal_structure
-    reason: incompatible_longitudinal_applicability
   - when:
       raised_structure:
       - 无明显高出结构
@@ -124,31 +92,10 @@ degradation_decision:
   reason: low_height_distinctiveness
   degradation_type: 退化
 - when:
-    road_geometry:
-    - 近似直线
-    longitudinal_structure:
-    - 重复
-  result: true
-  reason: longitudinal_repetition
-  degradation_type: 纵向退化
-- when:
     raised_structure:
     - 清晰
     height_distinctiveness:
     - 高
-    road_geometry:
-    - 非直线
-    - 不适用
-  result: false
-  reason: distinctive_raised_structure
-  degradation_type: 不退化
-- when:
-    raised_structure:
-    - 清晰
-    height_distinctiveness:
-    - 高
-    longitudinal_structure:
-    - 有变化
   result: false
   reason: distinctive_raised_structure
   degradation_type: 不退化

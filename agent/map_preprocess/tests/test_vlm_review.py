@@ -35,11 +35,9 @@ def output_for(review_type: str, block_id: str, *, is_road=True, degraded=True) 
               check(relief='平坦' if degraded else '起伏多样',
                     **judged(raised_structure='无明显高出结构' if degraded else '清晰',
                              height_distinctiveness='低' if degraded else '高')))
-    detail.update(judged(road_geometry='明显直线' if review_type == 'semantic' else '近似直线', longitudinal_structure='有变化'))
     if review_type == 'height':
         detail['height_comparisons'] = {
             'road_and_surroundings': '对照路面和路侧结构的颜色',
-            'along_road': '比较沿路前后两处',
             'overhead_occlusion': '未见俯视遮挡迹象',
         }
     second = 'semantic' if review_type == 'semantic' else 'height'
@@ -57,17 +55,13 @@ def current_output(output):
     output = deepcopy(output)
     result = derive(output)['degradation_type']
     height = output['review_type'] == 'height'
-    output['schema_version'] = 12 if height else 11
+    output['schema_version'] = 13 if height else 12
     output.pop('drivable_check', None)
     check = output['height_check' if height else 'degradation_check']
-    check['longitudinal_comparisons'] = [
-        {'position': '前段', 'observation': '左侧高出结构'},
-        {'position': '后段', 'observation': '左侧高出结构'},
-    ] if result == '纵向退化' else []
     if not height:
         check['road_comparisons'] = [{'position': '中段', 'rgb_basis': '直接可见',
                                       'rgb_evidence': '可见铺装', 'semantic_road': '缺失' if result == '退化' else '完整'}]
-    refs = ['A1', 'A2'] if result == '纵向退化' else ['H' if height else 'R1']
+    refs = ['H' if height else 'R1']
     check['verdict'] = {'result': '证据不足' if result == '未知' else result,
                         'reason': '根据窗口内的对照', 'evidence_refs': [] if result == '未知' else refs}
     return output
@@ -183,7 +177,7 @@ class SchemaTests(unittest.TestCase):
         validator = Draft202012Validator(system['schema'])
         validator.validate(output)
         self.assertIs(derive(output, system)['degraded'], False)
-        del comparisons['along_road']
+        del comparisons['overhead_occlusion']
         with self.assertRaises(ValidationError):
             validator.validate(output)
 
@@ -233,15 +227,6 @@ class SchemaTests(unittest.TestCase):
         check['road_comparisons'].append({**check['road_comparisons'][0], 'position': '中部树冠段', 'rgb_basis': '无法确认', 'semantic_road': '缺失'})
         check['verdict']['evidence_refs'] = ['R1', 'R2']
         self.assertIs(derive(output)['degraded'], True)
-
-    def test_longitudinal_evidence_requires_distinct_positions(self):
-        old = output_for('height', 'B', degraded=False)
-        old['height_check']['longitudinal_structure'] = '重复'
-        output = current_output(old)
-        self.assertEqual(derive(output)['degradation_type'], '纵向退化')
-        comparisons = output['height_check']['longitudinal_comparisons']
-        comparisons[1]['position'] = comparisons[0]['position']
-        self.assertEqual(derive(output)['reason_code'], 'insufficient_longitudinal_evidence')
 
     def test_derive(self):
         for kind in ('semantic', 'height'):
@@ -301,63 +286,20 @@ class SchemaTests(unittest.TestCase):
             output['data_check']['status'] = status
             self.assertIsNone(derive(output)['degraded'])
 
-    def test_longitudinal_degradation_priority_and_exclusion(self):
-        for kind in ('semantic', 'height'):
-            key = 'degradation_check' if kind == 'semantic' else 'height_check'
-            output = output_for(kind, 'B', degraded=False)
-            straight = '明显直线' if kind == 'semantic' else '近似直线'
-            detail = output[key]
-            detail.update(road_geometry=straight, longitudinal_structure='重复')
-            result = derive(output)
-            self.assertTrue(result['degraded'])
-            self.assertTrue(result['keep'])
-            self.assertEqual(result['degradation_type'], '纵向退化')
-            self.assertEqual(result['reason_code'], 'longitudinal_repetition')
-            # 清楚的语义边界或充分黄红结构不能豁免纵向重复。
-            for geometry, pattern, expected in (
-                    (straight, '有变化', '不退化'),
-                    ('非直线', '重复', '不退化'),
-                    ('不适用', '不适用', '不退化'),
-                    (straight, '不确定', '未知'),
-                    ('不确定', '重复', '未知')):
-                detail.update(road_geometry=geometry, longitudinal_structure=pattern)
-                self.assertEqual(derive(output)['degradation_type'], expected)
-            output['drivable_check']['area_type'] = '铺装广场'
-            detail.update(road_geometry='不适用', longitudinal_structure='不适用')
-            self.assertEqual(derive(output)['degradation_type'], '不退化')
-            output['drivable_check']['area_type'] = '道路'
-            detail.update(road_geometry=straight, longitudinal_structure='重复')
-            if kind == 'semantic':
-                detail['road_intrusion'] = '存在'
-            else:
-                detail['height_distinctiveness'] = '低'
-            self.assertEqual(derive(output)['degradation_type'], '退化')
-            if kind == 'semantic':
-                detail.update(road_intrusion='无', dominance='明显占优', road_boundary='模糊')
-                self.assertEqual(derive(output)['reason_code'], 'dominant_class_obscures_road')
-                self.assertEqual(derive(output)['degradation_type'], '退化')
-            output['data_check']['status'] = '不可用'
-            self.assertEqual(derive(output)['degradation_type'], '未知')
-
-    def test_longitudinal_fields_are_required_and_conclusion_is_derived(self):
+    def test_schema_rejects_legacy_versions_and_derived_type(self):
         from copy import deepcopy
         from jsonschema import Draft202012Validator
         from agent.vlm.block_review import bind_block
         for kind in ('semantic', 'height'):
             validator = Draft202012Validator(bind_block(load_review_system(kind)['schema'], 'B'))
-            output = output_for(kind, 'B')
+            output = current_output(output_for(kind, 'B'))
             key = 'degradation_check' if kind == 'semantic' else 'height_check'
-            for field in ('road_geometry', 'longitudinal_structure'):
-                bad = deepcopy(output)
-                del bad[key][field]
-                with self.assertRaises(ValidationError):
-                    validator.validate(bad)
             for legacy in (2, 3, 4, 5, 6, 7):
                 bad = deepcopy(output)
                 bad['schema_version'] = legacy
                 with self.assertRaises(ValidationError):
                     validator.validate(bad)
-            output[key]['degradation_type'] = '纵向退化'
+            output[key]['degradation_type'] = '退化'
             with self.assertRaises(ValidationError):
                 validator.validate(output)
 
@@ -383,55 +325,34 @@ class SchemaTests(unittest.TestCase):
 
     def test_low_confidence_only_replaces_its_own_field(self):
         output = output_for('height', 'B')
-        output['height_check']['longitudinal_structure_confidence'] = '低'
-        self.assertEqual(derive(output)['reason_code'], 'low_height_distinctiveness')  # 其余字段照常判定
+        output['height_check']['height_distinctiveness_confidence'] = '低'
+        self.assertEqual(derive(output)['reason_code'], 'low_height_distinctiveness')  # raised_structure=无明显高出结构 照常判定
         output['height_check']['raised_structure_confidence'] = '低'
-        output['height_check']['height_distinctiveness'] = '不确定'
         self.assertEqual(derive(output)['reason_code'], 'unclear_height_structure')
-        output = output_for('semantic', 'B', degraded=False)
-        output['degradation_check'].update(road_geometry='明显直线', longitudinal_structure='重复',
-                                           longitudinal_structure_confidence='低')
-        self.assertEqual(derive(output)['degradation_type'], '未知')  # 重复不可信，也不能判不退化
-        # 低置信度的 不可通行 不走 not_drivable，结构判断继续
         output = output_for('semantic', 'B', is_road=False)
         output['drivable_check']['area_type_confidence'] = '低'
         result = derive(output)
         self.assertEqual(result['reason_code'], 'road_intrusion')
 
     def test_confidence_precedes_consistency_and_preserves_independent_evidence(self):
-        for kind in ('semantic', 'height'):
-            key = 'degradation_check' if kind == 'semantic' else 'height_check'
-            output = output_for(kind, 'B')
-            output[key].update(road_geometry='不适用', longitudinal_structure='重复')
-            result = derive(output)
-            self.assertEqual(result['consistency_check'], '不通过')
-            self.assertTrue(result['degraded'])  # 无关几何矛盾不阻断侵入/高度不足
-            self.assertTrue(result['consistency_failures'])
-            output[key]['road_geometry_confidence'] = '低'
-            result = derive(output)
-            self.assertEqual(result['consistency_check'], '通过')
-            self.assertEqual(result['consistency_failures'], [])
-            self.assertTrue(result['degraded'])
-            self.assertEqual(output[key]['road_geometry'], '不适用')  # 原始观察保留
+        output = output_for('height', 'B')
+        output['height_check']['height_distinctiveness'] = '高'
+        result = derive(output)
+        self.assertEqual(result['consistency_check'], '不通过')
+        self.assertTrue(result['consistency_failures'])
+        output['height_check']['raised_structure_confidence'] = '低'
+        result = derive(output)
+        self.assertEqual(result['consistency_check'], '通过')
+        self.assertEqual(result['consistency_failures'], [])
+        self.assertEqual(output['height_check']['raised_structure'], '无明显高出结构')  # 原始观察保留
 
     def test_consistency_masks_only_related_fields(self):
-        for kind in ('semantic', 'height'):
-            key = 'degradation_check' if kind == 'semantic' else 'height_check'
-            output = output_for(kind, 'B', degraded=False)
-            output[key].update(road_geometry='不适用', longitudinal_structure='不适用')
-            result = derive(output)
-            self.assertEqual(result['consistency_check'], '通过')
-            self.assertFalse(result['degraded'])
         output = output_for('height', 'B')
         output['height_check']['height_distinctiveness'] = '高'
         result = derive(output)
         self.assertEqual(result['reason_code'], 'inconsistent_fields')
         self.assertEqual(result['matched_reasons'], [])
         self.assertIn('low_height_distinctiveness', result['candidate_reasons'])
-        output['height_check']['longitudinal_structure'] = '重复'
-        result = derive(output)
-        self.assertEqual(result['degradation_type'], '纵向退化')
-        self.assertEqual(result['matched_reasons'], ['longitudinal_repetition'])
         self.assertEqual(result['consistency_check'], '不通过')
 
     def test_missing_road_boundary_does_not_imply_intrusion(self):
@@ -451,17 +372,17 @@ class SchemaTests(unittest.TestCase):
         from agent.vlm.block_review import ROOT
         for change in ('condition', 'invalidate'):
             with tempfile.TemporaryDirectory() as tmp:
-                shutil.copytree(ROOT/'semantic', Path(tmp)/'semantic')
-                path = Path(tmp)/'semantic/rule.yaml'
+                shutil.copytree(ROOT/'height', Path(tmp)/'height')
+                path = Path(tmp)/'height/rule.yaml'
                 rules = yaml.safe_load(path.read_text())
                 constraint = rules['consistency_checks']['rules'][0]
                 if change == 'condition':
-                    constraint['when']['road_geometery'] = ['明显直线']
+                    constraint['when']['unknown_field'] = ['清晰']
                 else:
                     constraint['invalidate'] = ['data_confidence']
                 path.write_text(yaml.safe_dump(rules, allow_unicode=True))
                 with self.assertRaises(ValueError):
-                    load_review_system('semantic', root=tmp)
+                    load_review_system('height', root=tmp)
 
     def test_old_drivability_fields_do_not_gate_degradation(self):
         for kind in ('semantic', 'height'):
@@ -482,11 +403,10 @@ class SchemaTests(unittest.TestCase):
 
     def test_matched_reasons_exclude_unconfirmed_candidates(self):
         output = output_for('semantic', 'B')
-        output['degradation_check'].update(road_geometry='明显直线', longitudinal_structure='重复')
         result = derive(output)
         self.assertEqual((result['reason_code'], result['degradation_type']), ('road_intrusion', '退化'))
         self.assertEqual(result['matched_reasons'],
-                         ['road_intrusion', 'dominant_class_obscures_road', 'longitudinal_repetition'])
+                         ['road_intrusion', 'dominant_class_obscures_road'])
         output['data_check']['status'] = '不可用'
         result = derive(output)
         self.assertIsNone(result['degraded'])
@@ -498,7 +418,7 @@ class SchemaTests(unittest.TestCase):
         output['drivable_check']['area_type'] = '不可通行'
         result = derive(output)  # 退化原因不看地面类型，不可通行只决定块不保留
         self.assertEqual(result['matched_reasons'],
-                         ['road_intrusion', 'dominant_class_obscures_road', 'longitudinal_repetition'])
+                         ['road_intrusion', 'dominant_class_obscures_road'])
         self.assertTrue(result['keep'])
         self.assertEqual(derive(output_for('height', 'B', degraded=False))['matched_reasons'], [])
 
@@ -518,10 +438,10 @@ class SchemaTests(unittest.TestCase):
             path = Path(tmp)/'height/schema.json'
             schema = json.loads(path.read_text(encoding='utf-8'))
             check = schema['properties']['height_check']
-            del check['properties']['road_geometry_confidence']
-            check['required'].remove('road_geometry_confidence')
+            del check['properties']['raised_structure_confidence']
+            check['required'].remove('raised_structure_confidence')
             path.write_text(json.dumps(schema, ensure_ascii=False), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'road_geometry_confidence'):
+            with self.assertRaisesRegex(ValueError, 'raised_structure_confidence'):
                 load_review_system('height', root=tmp)
 
     def test_unknown_and_conflict_are_not_normal_or_deleted(self):
@@ -605,8 +525,9 @@ class SchemaTests(unittest.TestCase):
                     self.assertIn(text, compact['image_description'])
                 self.assertNotIn('-5', compact['image_description'])
                 self.assertIn('由 DSM 表面高程减去周边低处的着色基准', prompt)
-            else:   # 透明度写明：语义颜色占 30%、原始影像占 70%
-                self.assertIn('绿色=植被', compact['image_description'])
+            else:   # 透明度写明：语义颜色占 30%、原始影像占 70%；区分深绿树冠与浅绿草地
+                self.assertIn('深绿色=树木/树冠', compact['image_description'])
+                self.assertIn('浅绿色=草地/农田等低矮植被', compact['image_description'])
                 self.assertIn('从整幅卫星图的自动语义分割结果裁出', prompt)
                 self.assertIn('不表示分割置信度', prompt)
                 self.assertIn('语义颜色占 30%、原始影像占 70%', compact['image_description'])
@@ -780,7 +701,7 @@ class VLMReviewPipelineTests(node5.BlockFeatureTests):
 
     def setUp(self):
         super().setUp()
-        self.review_config = replace(self.config, vlm_review_image_px=192, vlm_review_workers=2)
+        self.review_config = replace(self.config, block_size_m=75., vlm_review_image_px=192, vlm_review_workers=2)
 
     def test_failed_rerun_restores_published_outputs(self):
         state, manifest = self.run_map()
@@ -811,11 +732,10 @@ class VLMReviewPipelineTests(node5.BlockFeatureTests):
         base = self.review_config.block_size_m
         output = output_for
         answers = {(removed, 'semantic'): output('semantic', removed, is_road=False),
-                   (expanded, 'height'): output('height', expanded, degraded=False),
+                   (expanded, 'height'): output('height', expanded, degraded=True),
                    (both, 'semantic'): output('semantic', both),
                    (both, 'height'): output('height', both),
                    (rejected, 'height'): output('height', rejected, degraded=False)}
-        answers[(expanded, 'height')]['height_check']['longitudinal_structure'] = '重复'
         answers[(both, 'semantic')]['drivable_check'].update(area_type='不可通行', area_type_confidence='低')
         client = FakeVLM(answers)
         summary = run_vlm_review(path, self.review_config, client=client,
@@ -859,12 +779,12 @@ class VLMReviewPipelineTests(node5.BlockFeatureTests):
         scene = {s['block_id']: s for s in scenes['scenes']}
         self.assertEqual(scene[both]['scene_types'], ['semantic', 'height'])
         self.assertEqual(scene[expanded]['scene_types'], ['height'])
-        self.assertEqual(scene[expanded]['vlm']['height']['degradation_type'], '纵向退化')
+        self.assertEqual(scene[expanded]['vlm']['height']['degradation_type'], '退化')
         self.assertIn('height_comparisons', scene[expanded]['vlm']['height'])
         self.assertEqual(scene[expanded]['vlm']['height']['matched_reasons'], ['vlm_verdict'])
         self.assertEqual(scene[expanded]['vlm']['height']['candidate_reasons'], [])
-        self.assertEqual(scene[expanded]['vlm']['height']['field_confidence']['road_geometry_confidence'], '高')
-        self.assertEqual(summary['schema_version'], 12)
+        self.assertEqual(scene[expanded]['vlm']['height']['field_confidence']['raised_structure_confidence'], '高')
+        self.assertEqual(summary['schema_version'], 13)
         result = load_manifest(path)
         kept = {b['block_id']: b for b in result['blocks']}
         self.assertIn(removed, kept)
@@ -888,7 +808,7 @@ class VLMReviewPipelineTests(node5.BlockFeatureTests):
         self.assertEqual(record['reasoning'], '想过了')
         self.assertEqual(record['derived']['keep'], True)
         self.assertFalse((task/'visualization/10_vlm_review_inputs'/removed/'local_dsm.png').exists())
-        self.assertTrue((task/'visualization/09_vlm_review.png').is_file())
+        self.assertTrue((task/'visualization/09_vlm_review.jpg').is_file())
         self.assertTrue(backup_path(path).is_file())
         payload = json.loads((task/'visualization/10_vlm_review_inputs'/expanded/'height_metadata.json').read_text())
         bounds = payload['image_global_bbox']

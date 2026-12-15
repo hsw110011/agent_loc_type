@@ -22,7 +22,7 @@ from PIL import Image
 
 from agent.paths import resolve_path
 
-WEIGHTS_DIR = 'percection_tool/magroad/weights'
+WEIGHTS_DIR = '../models/perception/magroad'
 THRESHOLD_KEYS = ('ITSC_THRESHOLD', 'ROAD_THRESHOLD', 'TOPO_THRESHOLD')
 TRAINING_ONLY_PREFIXES =frozenset({'mask_criterion', 'mask_dice_criterion', 'topo_criterion'})
 

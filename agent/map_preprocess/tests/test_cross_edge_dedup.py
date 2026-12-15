@@ -184,7 +184,7 @@ class DedupTests(unittest.TestCase):
             Image.new('RGB',(512,512),(20,30,40)).save(image)
             raw=root/'raw.json'
             write_json(raw,{'vertices':[{'node_id':str(i),'xy':p} for i,p in enumerate(
-                [[0,100],[300,100],[0,115],[300,115]])],
+                [[0,100],[300,100],[0,108],[300,108]])],
                 'edges':[{'u':'0','v':'1','confidence':1.},{'u':'2','v':'3','confidence':1.}], 'metadata':{}})
             path=root/'config.json'
             write_json(path,{'workflow':'global_blocks','segmenter':'dummy','dummy_graph_path':str(raw),
@@ -197,7 +197,7 @@ class DedupTests(unittest.TestCase):
             manifest=load_manifest(state['manifest_path'])
             self.assertLess(manifest['dedup_stats']['blocks_after'],manifest['dedup_stats']['blocks_before'])
             self.assertGreaterEqual(manifest['dedup_stats']['road_coverage'],.995)
-            self.assertEqual(crop_block(manifest,manifest['blocks'][0]['block_id']).shape,(75,75,3))
+            self.assertEqual(crop_block(manifest,manifest['blocks'][0]['block_id']).shape,(40,40,3))
             self.assertTrue(all('covered_segments' in block for block in manifest['blocks']))
 
     def test_metre_pixel_conversion(self):
@@ -263,12 +263,12 @@ class DedupTests(unittest.TestCase):
             self.assertEqual(empty['dedup_stats']['road_sample_count'],0)
         # 开启去重时输出第一次布块与最终布块两张对照图
         names={Path(call.args[1]).name for call in render.call_args_list}
-        self.assertTrue({'03_blocks_initial.png','04_blocks_final.png'} <= names)
+        self.assertTrue({'03_blocks_initial.jpg','04_blocks_final.jpg'} <= names)
 
 
 class WalkDedupTests(unittest.TestCase):
     def setUp(self):
-        self.config = GlobalPreprocessConfig(segmenter='dummy')
+        self.config = GlobalPreprocessConfig(segmenter='dummy', block_size_m=75.)
         self.image = {'path':'unused.png','width':2000,'height':2000}
 
     def run_walk(self, edges, config=None):

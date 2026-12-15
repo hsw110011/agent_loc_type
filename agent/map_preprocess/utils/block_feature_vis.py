@@ -10,10 +10,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .block_features import BUILDING, IGNORE, OTHER, PLANT, ROAD, band_index
+from .block_features import BUILDING, IGNORE, OTHER, PLANT, ROAD, TREE, band_index
+from ..output_layout import save_figure
 
-# road 红（白色叠在灰白路面上看不出，改红；分割工具自身输出仍为白）、building 蓝、plant 绿，other 品红，无效像元深灰。
-CLASS_RGB = {ROAD: (255, 0, 0), BUILDING: (0, 0, 255), PLANT: (0, 255, 0), OTHER: (255, 0, 255)}
+# road 红、building 蓝、plant(草地/低矮植被) 浅绿/亮绿、tree(树冠) 深绿、other 品红，无效像元深灰。
+CLASS_RGB = {ROAD: (255, 0, 0), BUILDING: (0, 0, 255), PLANT: (0, 255, 0), TREE: (0, 100, 0), OTHER: (255, 0, 255)}
 INVALID_RGB = (40, 40, 40)
 DSM_INVALID_RGB = (0, 0, 0)
 # 块内相对高度 0（本块最低）→ 1（>= feature_height_vis_max_m）的顺序色带（近似 viridis）。
@@ -158,5 +159,5 @@ def render_degradation_overview(preview: Image.Image, scale: float, blocks: list
         legend.text((x+font.size+6, y-2), text, fill='black', font=font)
         x += font.size+16+int(legend.textlength(text, font=font))+20
     output.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output)
+    save_figure(canvas, output)
     return output

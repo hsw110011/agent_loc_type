@@ -51,10 +51,10 @@ class RequiredCases(unittest.TestCase):
         self.assertEqual(groups(result), [['A'], ['B']])
 
     def test_case6_different_types_stay_apart_by_default(self):
-        patches = [patch('A', [0, 0, 100, 100]), patch('B', [50, 50, 150, 150], 'longitudinal_degradation')]
-        result = fuse_patches(patches)
+        patches = [patch('A', [0, 0, 100, 100], 'degradation'), patch('B', [50, 50, 150, 150], 'custom_type')]
+        result = fuse_patches(patches, allowed_types=('degradation', 'custom_type'))
         self.assertEqual(groups(result), [['A'], ['B']])
-        self.assertEqual([r['degradation_type'] for r in result['regions']], ['degradation', 'longitudinal_degradation'])
+        self.assertEqual([r['degradation_type'] for r in result['regions']], ['degradation', 'custom_type'])
 
     def test_case7_merged_bbox_does_not_capture_third_patch(self):
         a, b, c = [0, 0, 100, 100], [50, 50, 150, 150], [120, 0, 150, 40]
@@ -143,19 +143,19 @@ class InputHandlingTests(unittest.TestCase):
         self.assertEqual(result['rejected'][0]['reason'], 'duplicate_patch_id')
 
     def test_cross_type_extension(self):
-        patches = [patch('A', [0, 0, 100, 100]), patch('B', [50, 50, 150, 150], 'longitudinal_degradation')]
-        region = fuse_patches(patches, cross_type=True)['regions'][0]
+        patches = [patch('A', [0, 0, 100, 100]), patch('B', [50, 50, 150, 150], 'custom_type')]
+        region = fuse_patches(patches, allowed_types=('degradation', 'custom_type'), cross_type=True)['regions'][0]
         self.assertEqual(region['source_patch_ids'], ['A', 'B'])
         self.assertEqual(region['degradation_type'], 'mixed')
-        self.assertEqual(region['source_degradation_types'], ['degradation', 'longitudinal_degradation'])
+        self.assertEqual(region['source_degradation_types'], ['custom_type', 'degradation'])
 
     def test_allowed_types_are_configurable(self):
-        result = fuse_patches([patch('A', [0, 0, 10, 10]), patch('B', [0, 0, 10, 10], 'longitudinal_degradation')], allowed_types=['degradation'])
+        result = fuse_patches([patch('A', [0, 0, 10, 10]), patch('B', [0, 0, 10, 10], 'custom_type')], allowed_types=['degradation'])
         self.assertEqual(groups(result), [['A']])
 
     def test_output_is_independent_of_input_order(self):
         rng = random.Random(7)
-        patches = [patch(f'P{i}', [x, y, x+rng.randint(20, 90), y+rng.randint(20, 90)], rng.choice(['degradation', 'longitudinal_degradation']))
+        patches = [patch(f'P{i}', [x, y, x+rng.randint(20, 90), y+rng.randint(20, 90)], 'degradation')
                    for i in range(60) for x, y in [(rng.randint(0, 900), rng.randint(0, 900))]]
         expected = fuse_patches(patches)
         for _ in range(5):
@@ -213,8 +213,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(df.patch_from_extent(record, 0.05000043545170622)['bbox'], [930, 9264, 2210, 10544])
 
     def test_label_comes_from_largest_confirmed_tier(self):
-        result = df.patch_from_extent(extent('E0_B0', [500, 500], 80, '纵向退化'), .5)
-        self.assertEqual((result['degradation_type'], result['size_m'], result['patch_id']), ('longitudinal_degradation', 80, 'E0_B0_semantic'))
+        result = df.patch_from_extent(extent('E0_B0', [500, 500], 80, '退化'), .5)
+        self.assertEqual((result['degradation_type'], result['size_m'], result['patch_id']), ('degradation', 80, 'E0_B0_semantic'))
 
     def test_unrecognized_label_is_unknown(self):
         self.assertEqual(df.patch_from_extent(extent('E0_B0', [500, 500], 64, '??'), .5)['degradation_type'], 'unknown')
@@ -269,7 +269,7 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(manifest['extensions']['degradation_fusion'], summary)
         self.assertIn('degradation_regions', manifest['files'])
         self.assertEqual(manifest['files']['degradation_fusion_overview'], summary['overview'])
-        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.png').is_file())
+        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.jpg').is_file())
 
     def test_overview_fills_only_true_union(self):
         output = self.manifest_path.parent/'overview.png'
@@ -287,7 +287,7 @@ class NodeTests(unittest.TestCase):
         self.write([])
         self.assertEqual(df.run_degradation_fusion(self.manifest_path, self.config)['region_count'], 0)
         self.assertEqual(read_json(self.manifest_path.parent/'degradation_regions.json')['regions'], [])
-        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.png').is_file())
+        self.assertTrue((self.manifest_path.parents[1]/'visualization'/'13_degradation_fusion.jpg').is_file())
 
     def test_invalid_extent_is_logged_and_recorded(self):
         self.write([extent('E0_B0', [100, 100], 0), extent('E0_B1', [140, 100], 64)])
@@ -328,8 +328,8 @@ class NodeTests(unittest.TestCase):
         for bad in ((), 'degradation', ('degradations',), ('degradation', 'unknown'), ('non_degraded',), (['degradation'],)):
             with self.assertRaisesRegex(ValueError, 'degradation_fusion_types', msg=repr(bad)):
                 GlobalPreprocessConfig(segmenter='dummy', degradation_fusion_types=bad)
-        self.assertEqual(GlobalPreprocessConfig(segmenter='dummy', degradation_fusion_types=['longitudinal_degradation']).degradation_fusion_types,
-                         ['longitudinal_degradation'])  # YAML 读入的是列表
+        self.assertEqual(GlobalPreprocessConfig(segmenter='dummy', degradation_fusion_types=['degradation']).degradation_fusion_types,
+                         ['degradation'])  # YAML 读入的是列表
         with self.assertRaisesRegex(ValueError, 'degradation_fusion_cross_type'):
             GlobalPreprocessConfig(segmenter='dummy', degradation_fusion_cross_type='yes')
 

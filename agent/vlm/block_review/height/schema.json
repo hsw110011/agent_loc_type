@@ -48,7 +48,7 @@
     },
     "schema_version": {
       "type": "integer",
-      "const": 12
+      "const": 13
     },
     "data_check": {
       "type": "object",
@@ -102,12 +102,7 @@
         "raised_structure_confidence",
         "height_distinctiveness",
         "height_distinctiveness_confidence",
-        "road_geometry",
-        "road_geometry_confidence",
-        "longitudinal_structure",
-        "longitudinal_structure_confidence",
         "uncertainty",
-        "longitudinal_comparisons",
         "verdict"
       ],
       "properties": {
@@ -121,7 +116,6 @@
           "additionalProperties": false,
           "required": [
             "road_and_surroundings",
-            "along_road",
             "overhead_occlusion"
           ],
           "properties": {
@@ -129,11 +123,6 @@
               "type": "string",
               "minLength": 1,
               "description": "路面在哪里、DSM 颜色如何？相对路面明显高出的结构在哪里、轮廓是否清楚、分布是否充分？"
-            },
-            "along_road": {
-              "type": "string",
-              "minLength": 1,
-              "description": "道路几何如何？沿道路哪两处的两侧高度轮廓重复或变化？无法比较时说明缺少的证据。"
             },
             "overhead_occlusion": {
               "type": "string",
@@ -189,70 +178,10 @@
           ],
           "description": "height_distinctiveness 的独立置信度；低 时程序将该字段视为 不确定"
         },
-        "road_geometry": {
-          "type": "string",
-          "enum": [
-            "近似直线",
-            "非直线",
-            "不适用",
-            "不确定"
-          ],
-          "description": "RGB 道路几何；以 RGB 可见路带为准，可参考上下文图的道路走向，见 Rule"
-        },
-        "road_geometry_confidence": {
-          "type": "string",
-          "enum": [
-            "高",
-            "中",
-            "低"
-          ],
-          "description": "road_geometry 的独立置信度；低 时程序将该字段视为 不确定"
-        },
-        "longitudinal_structure": {
-          "type": "string",
-          "enum": [
-            "重复",
-            "有变化",
-            "不适用",
-            "不确定"
-          ],
-          "description": "直道两侧高度分布是否沿道路方向持续相似且重复"
-        },
-        "longitudinal_structure_confidence": {
-          "type": "string",
-          "enum": [
-            "高",
-            "中",
-            "低"
-          ],
-          "description": "longitudinal_structure 的独立置信度；低 时程序将该字段视为 不确定"
-        },
         "uncertainty": {
           "type": "string",
           "minLength": 1,
           "description": "本项无法确认的因素；没有写“无”"
-        },
-        "longitudinal_comparisons": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "position",
-              "observation"
-            ],
-            "properties": {
-              "position": {
-                "type": "string",
-                "minLength": 1
-              },
-              "observation": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          }
         },
         "verdict": {
           "type": "object",
@@ -266,13 +195,11 @@
             "evidence_refs": {
               "type": "array",
               "uniqueItems": true,
-              "maxItems": 4,
+              "maxItems": 2,
               "items": {
                 "type": "string",
                 "enum": [
                   "H",
-                  "A1",
-                  "A2",
                   "N"
                 ]
               }
@@ -286,7 +213,6 @@
               "type": "string",
               "enum": [
                 "退化",
-                "纵向退化",
                 "不退化",
                 "证据不足"
               ]

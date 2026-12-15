@@ -65,7 +65,7 @@ assert 'torch' not in sys.modules
                     command, env = runtime._server_command(8011)
             finally:
                 runtime.close()
-        model_root = PROJECT_ROOT/'qwen3827b-exl3-dflash2'
+        model_root = runtime._default_model_root(PROJECT_ROOT)
         self.assertEqual(command[0], sys.executable)   # Agent 与 VLM 服务共用同一个环境
         self.assertEqual(command[1], str(PROJECT_ROOT/'agent/vlm/exl3_server.py'))
         self.assertEqual(command[command.index('--target')+1], str(model_root/'models/qwen38-27b-exl3'))

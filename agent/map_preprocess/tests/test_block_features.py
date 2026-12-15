@@ -84,6 +84,7 @@ class BlockFeatureTests(unittest.TestCase):
         self.dsm = write_raster(self.root/'dsm.tif', dsm)
         self.config = GlobalPreprocessConfig(segmenter='dummy', output_dir=str(self.root/'out'),
             cache_dir=str(self.root/'cache'), feature_cache_dir=str(self.root/'feature_cache'),
+            block_size_m=75.,
             min_component_length_m=0, min_spur_length_m=0, parallel_merge_dist_m=0, min_edge_score=0,
             block_features_enabled=True)
         self.events = []
@@ -123,7 +124,7 @@ class BlockFeatureTests(unittest.TestCase):
         self.assertGreater(len(manifest['blocks']), 1)
         self.assertEqual(manifest['image']['dsm']['alignment'], 'pixel')
         self.assertEqual(self.events[-1], 'semantic_close')
-        expected = {'class_pct', 'height_band_pct', 'height_stats', 'degradation', 'road_reference'}
+        expected = {'class_pct', 'tree_pct', 'height_band_pct', 'height_stats', 'degradation', 'road_reference'}
         for block in manifest['blocks']:
             features = block['features']
             self.assertEqual(set(features), expected)
@@ -154,7 +155,7 @@ class BlockFeatureTests(unittest.TestCase):
         self.assertEqual(len(pages), 2)
         with Image.open(pages[0]) as image:
             self.assertEqual(image.width, 5*(400+10)+10)
-        self.assertTrue((task/'visualization'/'05_blocks_degraded.png').is_file())
+        self.assertTrue((task/'visualization'/'05_blocks_degraded.jpg').is_file())
         self.assertEqual(list((task/'visualization'/'06_degraded_block_sheets').glob('degraded_*.png')), [])
         from agent.map_preprocess.export_feature_table import main as export
         from agent.map_preprocess.feature_definitions import METRICS, flatten
@@ -563,9 +564,9 @@ class MetricTests(unittest.TestCase):
             return _degradation({'class_pct': cls, 'height_band_pct': bands,
                                  'height_stats': None if bands is None else {'below_base_pct': below}})
         mixed = {'road': 30., 'building': 20., 'plant': 50., 'other': 0.}
-        # 语义：道路 12.4% 低于 15%，道路恰好 15% 不命中
-        self.assertTrue(run({'road': 12.4, 'building': 4.3, 'plant': 83.1, 'other': .2}, None)['semantic_degraded'])
-        self.assertFalse(run({'road': 15., 'building': 5., 'plant': 80., 'other': 0.}, None)['semantic_degraded'])
+        # 语义：道路 9.4% 低于 10%，道路恰好 10% 不命中
+        self.assertTrue(run({'road': 9.4, 'building': 4.3, 'plant': 86.1, 'other': .2}, None)['semantic_degraded'])
+        self.assertFalse(run({'road': 10., 'building': 5., 'plant': 85., 'other': 0.}, None)['semantic_degraded'])
         result = run({'road': 8., 'building': 4., 'plant': 87.8, 'other': .2}, None)
         self.assertEqual((result['semantic_degraded'], result['semantic_road_pct'], result['semantic_plant_pct']), (True, 8., 87.8))
         self.assertEqual((result['height_degraded'], result['degraded']), (None, True))  # 没有 DSM：只看语义
@@ -603,10 +604,18 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(bf.class_pct(labels), {'road': 100/3, 'building': 0., 'plant': 100/3, 'other': 100/3})
 
     def test_mixed_building_plant_triggers_semantic_degradation(self):
-        mixed = {'road': 10., 'building': 30., 'plant': 60., 'other': 0.}
+        mixed = {'road': 9., 'building': 31., 'plant': 60., 'other': 0.}
         self.assertTrue(_degradation({'class_pct': mixed, 'height_band_pct': None, 'height_stats': None})['semantic_degraded'])
-        with_other = {'road': 10., 'building': 20., 'plant': 50., 'other': 20.}
+        with_other = {'road': 9., 'building': 21., 'plant': 50., 'other': 20.}
         self.assertFalse(_degradation({'class_pct': with_other, 'height_band_pct': None, 'height_stats': None})['semantic_degraded'])
+
+    def test_tree_pct_filters_pure_grass_from_semantic_degradation(self):
+        grass_only = {'class_pct': {'road': 4., 'building': 0., 'plant': 96., 'other': 0.},
+                      'tree_pct': 55., 'height_band_pct': None, 'height_stats': None}
+        self.assertFalse(_degradation(grass_only, min_tree=70.)['semantic_degraded'])
+        self.assertTrue(_degradation(grass_only, min_tree=0.)['semantic_degraded'])
+        canopy = {**grass_only, 'tree_pct': 75.}
+        self.assertTrue(_degradation(canopy, min_tree=70.)['semantic_degraded'])
 
 
 if __name__ == '__main__':

@@ -22,11 +22,14 @@ def _issue(stage: str, kind: str, label: str, ids: list[str] | None = None, coun
 
 
 def early_exit(state: dict[str, Any]) -> dict | None:
-    """没有后续可做时流程提前结束：Node 5 没有可送审的块，或 Node 6 没有确认任何退化。
+    """没有后续可做时流程提前结束：Node 5 没有可送审的块，或 Node 6 没有确认任何退化（且 Node 3b 无遮挡直通 Patch）。
 
     返回 {'after': 结束前最后一个节点, 'stage', 'reason'}；没有提前结束条件时为 None。
     """
     features, review = state.get('block_features') or {}, state.get('vlm_review') or {}
+    bridge = state.get('vlm_occlusion_bridge') or {}
+    if bridge.get('patch_count'):
+        return None
     candidates = features.get('review_candidate_block_ids', features.get('degraded_blocks'))
     if features.get('status') == 'completed' and not candidates:
         return {'after': 'compute_block_features', 'stage': 'node5', 'reason': 'no_candidates', 'label': 'Node 5 没有可送审的道路块'}

@@ -17,7 +17,7 @@ def _validate(config: Any) -> None:
 
 @dataclass(frozen=True)
 class DepthAnythingConfig:
-    weights_dir: str = 'percection_tool/depth_anything/weights/depth_anything_v2_large'
+    weights_dir: str = '../models/perception/depth_anything/depth_anything_v2_large'
     device: str = 'auto'
     threads: int = 4
     input_size: int = 518
@@ -38,7 +38,7 @@ class DepthAnythingConfig:
 
 @dataclass(frozen=True)
 class SegEarthOV3Config:
-    weights_dir: str = 'percection_tool/segearth_ov3/weights'
+    weights_dir: str = '../models/perception/segearth_ov3'
     device: str = 'auto'
     threads: int = 4
     tile_size: int = 1600

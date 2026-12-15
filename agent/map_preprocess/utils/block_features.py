@@ -7,7 +7,19 @@ from __future__ import annotations
 import numpy as np
 
 CLASSES = ('road', 'building', 'plant', 'other')
-ROAD, BUILDING, PLANT, OTHER, IGNORE = 0, 1, 2, 3, 255
+ROAD, BUILDING, PLANT, OTHER, TREE, IGNORE = 0, 1, 2, 3, 4, 255
+RAW_TREE_ID = 4  # SegEarth-OV3 PROMPTS: 4='tree,forest,woodland,trees'
+
+
+def tree_pct(raw_labels: np.ndarray | None, labels: np.ndarray) -> float | None:
+    """有效像元中细分树冠（raw_labels == 4）占比（%）；无细分标签或无有效像元返回 None。"""
+    if raw_labels is None or raw_labels.shape != labels.shape:
+        return None
+    valid = labels != IGNORE
+    total = int(valid.sum())
+    if not total:
+        return None
+    return float(((raw_labels == RAW_TREE_ID) & valid).sum() * 100 / total)
 
 
 def semantic_labels(mask: np.ndarray, confidence: np.ndarray, min_confidence: float) -> np.ndarray:

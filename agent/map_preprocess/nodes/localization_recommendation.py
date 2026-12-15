@@ -198,7 +198,7 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, regions: lis
         suffix += ' (validate)' if region.get('recommendation_status') == 'requires_validation' else ''
         draw.text((region['bbox'][0]*scale+3, region['bbox'][1]*scale+1), region['region_id']+suffix, fill='white', font=font, stroke_width=2, stroke_fill='black')
     legend = [*((color, name) for name, color in METHOD_COLORS.items()), (FAILED_COLOR, 'failed')]
-    vi.add_legend(image, legend, 'Recommended auxiliary localization (satellite-based, needs online validation)').save(output)
+    layout.save_figure(vi.add_legend(image, legend, 'Recommended auxiliary localization (satellite-based, needs online validation)'), output)
     return output
 
 

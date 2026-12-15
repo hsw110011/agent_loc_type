@@ -65,7 +65,8 @@ def _release_cuda() -> None:
         torch.cuda.empty_cache()
 
 
-def semantic_crop(labels: np.ndarray, confidence: np.ndarray, image_size: tuple[int, int], bbox: list[int]) -> dict[str, np.ndarray]:
+def semantic_crop(labels: np.ndarray, confidence: np.ndarray, image_size: tuple[int, int],
+                  bbox: list[int], raw_labels: np.ndarray | None = None) -> dict[str, np.ndarray | None]:
     """从整图语义（工作网格）裁出块在原图内的范围 valid_global_bbox，最近邻缩放到块的原图像素尺寸。
     工作网格与原图同分辨率（默认 0.05 m）时就是精确裁剪。"""
     import cv2
@@ -75,24 +76,32 @@ def semantic_crop(labels: np.ndarray, confidence: np.ndarray, image_size: tuple[
     a, b = int(math.floor(x0*sx)), int(math.floor(y0*sy))
     c, d = max(a+1, int(math.ceil(x1*sx))), max(b+1, int(math.ceil(y1*sy)))
     mask, score = labels[b:d, a:c], confidence[b:d, a:c]
+    raw = raw_labels[b:d, a:c] if raw_labels is not None and raw_labels.shape == labels.shape else None
     if mask.shape != (y1-y0, x1-x0):
         mask = cv2.resize(np.ascontiguousarray(mask), (x1-x0, y1-y0), interpolation=cv2.INTER_NEAREST)
         score = cv2.resize(np.ascontiguousarray(score, dtype=np.float32), (x1-x0, y1-y0), interpolation=cv2.INTER_NEAREST)
-    return {'mask': np.ascontiguousarray(mask), 'confidence': np.asarray(score, np.float32)}
+        if raw is not None:
+            raw = cv2.resize(np.ascontiguousarray(raw), (x1-x0, y1-y0), interpolation=cv2.INTER_NEAREST)
+    return {'mask': np.ascontiguousarray(mask), 'confidence': np.asarray(score, np.float32),
+            'raw_labels': np.ascontiguousarray(raw) if raw is not None else None}
 
 
 def _degradation(features: dict, flat_min: float = 90., below_max: float = 70.,
                  max_road: float = GlobalPreprocessConfig.feature_semantic_max_road_pct, min_plant: float = 65., has_dsm: bool = False, *, judge_semantic: bool | None = None,
-                 min_clutter: float = GlobalPreprocessConfig.feature_semantic_min_clutter_pct) -> dict:
-    """语义退化（启用语义分支时判定）：道路 < max_road 且（植被 > min_plant 或 植被+建筑 > min_clutter）。
+                 min_clutter: float = GlobalPreprocessConfig.feature_semantic_min_clutter_pct,
+                 min_tree: float = GlobalPreprocessConfig.feature_semantic_min_tree_pct) -> dict:
+    """语义退化（启用语义分支时判定）：道路 < max_road，有细分 tree 标签且 min_tree > 0 时要求 tree > min_tree，
+    且（植被 > min_plant 或 植被+建筑 > min_clutter）。
     默认有 DSM 时只判高度；显式双分支时同时判定。
     高度退化（有 DSM 时），任一满足即退化：最低段（默认 0-0.5m，含缓坡低于）> flat_min（几乎全和路面一样平）；
     阶跃低于路面的像元 step_below_pct > below_max（路堤/高架等，四周隔着台阶比路低）。高段（>2m）占比大不算退化。"""
     pct = features['class_pct']
+    tree_pct = features.get('tree_pct')
     if judge_semantic is None:
         judge_semantic = not has_dsm
+    tree_ok = tree_pct is None or min_tree <= 0 or tree_pct > min_tree
     semantic = None if not pct or not judge_semantic else bool(
-        pct['road'] < max_road and (
+        pct['road'] < max_road and tree_ok and (
             pct['plant'] > min_plant
             or (pct['building'] > 25. and pct['plant'] > 30. and pct['plant']+pct['building'] > min_clutter)))
     bands, stats = features.get('height_band_pct'), features.get('height_stats')
@@ -107,6 +116,7 @@ def _degradation(features: dict, flat_min: float = 90., below_max: float = 70.,
     height = None if flat_pct is None and below_pct is None else bool(reasons)
     return {'semantic_degraded': semantic, 'semantic_road_pct': pct['road'] if pct else None,
             'semantic_plant_pct': pct['plant'] if pct else None,
+            'semantic_tree_pct': tree_pct,
             'height_degraded': height, 'height_reasons': reasons, 'height_flat_pct': flat_pct,
             'height_below_pct': below_pct, 'degraded': bool(semantic or height)}
 
@@ -129,6 +139,7 @@ def _block_features(block: dict, semantic: dict, dsm: np.ndarray | None, config:
             cleaned_road = downsample_labels(cleaned_road.astype(np.uint8), dsm.shape).astype(bool)
         height = bf.dsm_height_features(dsm, downsample_labels(labels, dsm.shape), config, dsm_m_per_px, center, cleaned_road)
     features = {'class_pct': bf.class_pct(labels),
+                'tree_pct': bf.tree_pct(semantic.get('raw_labels'), labels),
                 'height_band_pct': height['height_band_pct'] if height else None,
                 'height_stats': height['height_stats'] if height else None,
                 'road_reference': height['road_reference'] if height else None}
@@ -136,7 +147,8 @@ def _block_features(block: dict, semantic: dict, dsm: np.ndarray | None, config:
                                            config.feature_semantic_max_road_pct, config.feature_semantic_min_plant_pct,
                                            has_dsm=dsm is not None,
                                            judge_semantic=True if config.analysis == "both" else None,
-                                           min_clutter=config.feature_semantic_min_clutter_pct)
+                                           min_clutter=config.feature_semantic_min_clutter_pct,
+                                           min_tree=config.feature_semantic_min_tree_pct)
     paths = None
     if vis_dir is not None and rgb is not None:
         paths = save_block_visuals(vis_dir/block['block_id'], rgb, labels, height['_relative'] if height else None,
@@ -178,12 +190,14 @@ def run_block_features(manifest_path: str | Path, config: GlobalPreprocessConfig
         raise ValueError('清洗道路掩码尺寸与原图不一致')
     logger.info('Node 5 高程来源：%s', f"DSM {dsm['path']}" if dsm else '无 DSM，只判语义')
     # 语义直接生成或复用整图语义后裁块（同一模型、同一缓存），不再逐块重新推理。
-    from .semantic_roads import whole_image_semantic
+    from .semantic_roads import whole_image_raw_semantic, whole_image_semantic
     semantic_info = {'model': None, 'cache_hit': False, 'working_size': None}
+    whole_raw = None
     if blocks:
         whole = {'image': manifest['image'], 'resolution_m_per_px': manifest['resolution_m_per_px'],
                  'input_sha256': manifest['input_sha256'], 'image_path': manifest['image']['path']}
         whole_labels, whole_confidence, semantic_info = whole_image_semantic(whole, config, semantic_segmenter, logger)
+        whole_raw, _ = whole_image_raw_semantic(whole, config, semantic_segmenter, logger)
     image_size = (manifest['image']['width'], manifest['image']['height'])
 
     vis_dir = layout.figure(task_dir, 'block_images') if config.feature_vis_enabled else None
@@ -197,7 +211,7 @@ def run_block_features(manifest_path: str | Path, config: GlobalPreprocessConfig
         height_extra_candidates = []
         for block in blocks:
             identifier = block['block_id']
-            semantic = semantic_crop(whole_labels, whole_confidence, image_size, block['valid_global_bbox'])
+            semantic = semantic_crop(whole_labels, whole_confidence, image_size, block['valid_global_bbox'], whole_raw)
             rgb = _read_block(manifest, block)[0] if vis_dir is not None else None
             block_dsm = read_block_dsm(dsm, block['valid_global_bbox']) if dsm else None
             grid_m = manifest['resolution_m_per_px']*dsm['block_grid_factor'] if dsm else 1.
@@ -259,6 +273,7 @@ def run_block_features(manifest_path: str | Path, config: GlobalPreprocessConfig
                    'height_below_max_pct': config.feature_height_below_max_pct,
                    'semantic_max_road_pct': config.feature_semantic_max_road_pct,
                    'semantic_min_plant_pct': config.feature_semantic_min_plant_pct,
+                   'semantic_min_tree_pct': config.feature_semantic_min_tree_pct,
                    'analysis': config.analysis,
                    'analysis_branches': [name for name, enabled in (('semantic', analyze_semantic), ('height', dsm is not None)) if enabled],
                    'semantic_judged': analyze_semantic,

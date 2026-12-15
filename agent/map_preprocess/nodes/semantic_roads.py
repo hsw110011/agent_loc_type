@@ -77,6 +77,7 @@ def whole_image_semantic(state: PreprocessState, config: GlobalPreprocessConfig,
             pass
     rgb, valid = _read_working(state['image_path'], config, size)
     labels = np.full((size[1], size[0]), 255, np.uint8)
+    raw_labels: np.ndarray | None = None
     confidence = np.zeros((size[1], size[0]), np.float32)
     window, margin = config.semantic_roads_window_px, config.semantic_roads_window_margin_px
     tool = segmenter
@@ -94,6 +95,10 @@ def whole_image_semantic(state: PreprocessState, config: GlobalPreprocessConfig,
             output = tool.predict(np.ascontiguousarray(rgb[a:b, c:d]), valid_mask=valid[a:b, c:d])
             labels[y0:y1, x0:x1] = output['mask'][y0-a:y1-a, x0-c:x1-c]
             confidence[y0:y1, x0:x1] = output['confidence'][y0-a:y1-a, x0-c:x1-c]
+            if 'raw_mask' in output:
+                if raw_labels is None:
+                    raw_labels = np.full((size[1], size[0]), 255, np.uint8)
+                raw_labels[y0:y1, x0:x1] = output['raw_mask'][y0-a:y1-a, x0-c:x1-c]
         logger.info('整图语义推理完成：%s 窗口 %d', size, window)
     finally:
         tool.close()
@@ -101,9 +106,43 @@ def whole_image_semantic(state: PreprocessState, config: GlobalPreprocessConfig,
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
         temporary = cache.with_name(f'.{uuid4().hex}.npz')
+        payload = {'labels': labels, 'confidence': confidence.astype(np.float16)}
+        if raw_labels is not None:
+            payload['raw_labels'] = raw_labels
         with temporary.open('wb') as handle:
-            np.savez_compressed(handle, labels=labels, confidence=confidence.astype(np.float16))
+            np.savez_compressed(handle, **payload)
             handle.flush()
             os.fsync(handle.fileno())  # 先落盘再改名：写入时断电也不会留下半个缓存
         temporary.replace(cache)
-    return labels, confidence, {**info, 'cache_hit': False}
+    return labels, confidence, {**info, 'cache_hit': False, 'has_raw_labels': raw_labels is not None}
+
+
+def whole_image_raw_semantic(state: PreprocessState, config: GlobalPreprocessConfig, segmenter: Any,
+                             logger: logging.Logger) -> tuple[np.ndarray | None, dict]:
+    """读取整图细分语义（区分 tree / grass / road / building）；旧缓存不含 raw_labels 时返回 None。"""
+    key, fingerprint, size, scale = semantic_cache_key(state, config, segmenter)
+    info = {'working_size': list(size), 'resolution_m': state['resolution_m_per_px']/scale, 'cache_key': key[:24],
+            'model': fingerprint}
+    cache = None
+    if fingerprint is not None and config.cache_enabled:
+        root = resolve_path(config.cache_dir)/'semantic_whole'
+        cache = layout.find_cache(root, key, '.npz') or root/layout.cache_name(state['image_path'], key, '.npz')
+    if cache is not None and cache.is_file():
+        try:
+            with np.load(cache, allow_pickle=False) as data:
+                if 'raw_labels' in data:
+                    return data['raw_labels'], {**info, 'cache_hit': True, 'has_raw_labels': True}
+                return None, {**info, 'cache_hit': True, 'has_raw_labels': False}
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            pass
+    if cache is None:
+        return None, {**info, 'cache_hit': False, 'has_raw_labels': False}
+    _, _, meta = whole_image_semantic(state, config, segmenter, logger)
+    if cache is not None and cache.is_file():
+        try:
+            with np.load(cache, allow_pickle=False) as data:
+                if 'raw_labels' in data:
+                    return data['raw_labels'], {**meta, 'has_raw_labels': True}
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            pass
+    return None, {**meta, 'has_raw_labels': False}

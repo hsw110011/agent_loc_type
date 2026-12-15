@@ -19,7 +19,7 @@ FILES = {
                           'bytes': 1341322868},
     'README.md': {'git_blob': '019a5c3b2fee1e494e5cd9b20888339b3d8b7794'},
 }
-DEFAULT_DIRECTORY = 'percection_tool/depth_anything/weights/depth_anything_v2_large'
+DEFAULT_DIRECTORY = '../models/perception/depth_anything/depth_anything_v2_large'
 
 
 def sha256(path: Path) -> str:

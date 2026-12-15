@@ -48,7 +48,7 @@
     },
     "schema_version": {
       "type": "integer",
-      "const": 11
+      "const": 12
     },
     "data_check": {
       "type": "object",
@@ -103,13 +103,8 @@
         "road_boundary_confidence",
         "road_intrusion",
         "road_intrusion_confidence",
-        "road_geometry",
-        "road_geometry_confidence",
-        "longitudinal_structure",
-        "longitudinal_structure_confidence",
         "uncertainty",
         "road_comparisons",
-        "longitudinal_comparisons",
         "verdict"
       ],
       "properties": {
@@ -184,44 +179,6 @@
           ],
           "description": "road_intrusion 的独立置信度；低 时程序将该字段视为 不确定"
         },
-        "road_geometry": {
-          "type": "string",
-          "enum": [
-            "明显直线",
-            "非直线",
-            "不适用",
-            "不确定"
-          ],
-          "description": "RGB 道路几何；以 RGB 可见路带为准，可参考上下文图的道路走向，见 Rule"
-        },
-        "road_geometry_confidence": {
-          "type": "string",
-          "enum": [
-            "高",
-            "中",
-            "低"
-          ],
-          "description": "road_geometry 的独立置信度；低 时程序将该字段视为 不确定"
-        },
-        "longitudinal_structure": {
-          "type": "string",
-          "enum": [
-            "重复",
-            "有变化",
-            "不适用",
-            "不确定"
-          ],
-          "description": "沿道路方向的语义类别排列是否重复"
-        },
-        "longitudinal_structure_confidence": {
-          "type": "string",
-          "enum": [
-            "高",
-            "中",
-            "低"
-          ],
-          "description": "longitudinal_structure 的独立置信度；低 时程序将该字段视为 不确定"
-        },
         "uncertainty": {
           "type": "string",
           "minLength": 1,
@@ -270,28 +227,6 @@
             }
           }
         },
-        "longitudinal_comparisons": {
-          "type": "array",
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "position",
-              "observation"
-            ],
-            "properties": {
-              "position": {
-                "type": "string",
-                "minLength": 1
-              },
-              "observation": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          }
-        },
         "verdict": {
           "type": "object",
           "additionalProperties": false,
@@ -304,7 +239,7 @@
             "evidence_refs": {
               "type": "array",
               "uniqueItems": true,
-              "maxItems": 7,
+              "maxItems": 5,
               "items": {
                 "type": "string",
                 "enum": [
@@ -312,8 +247,6 @@
                   "R2",
                   "R3",
                   "E",
-                  "A1",
-                  "A2",
                   "N"
                 ]
               }
@@ -326,7 +259,6 @@
               "type": "string",
               "enum": [
                 "退化",
-                "纵向退化",
                 "不退化",
                 "证据不足"
               ]

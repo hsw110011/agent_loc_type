@@ -29,6 +29,10 @@ LEGACY_PATH_PREFIXES = (
     ('data/Kitti遥感数据/kitti_raw_1003_0034.tif', 'input_geo_img/kitti_1003_0034.tif'),
     ('data/河西遥感/hexi_dom_0.05m.tif', 'input_geo_img/hexi_dom.tif'),
     ('data/河西遥感/hexi_dsm.tif', 'input_geo_img/hexi_dsm.tif'),
+    # 模型权重统一迁至仓库外 ../models/ 后的向后兼容映射
+    ('percection_tool/magroad/weights', '../models/perception/magroad'),
+    ('percection_tool/segearth_ov3/weights', '../models/perception/segearth_ov3'),
+    ('percection_tool/depth_anything/weights', '../models/perception/depth_anything'),
 )
 
 
@@ -42,7 +46,7 @@ def resolve_path(value: str | Path) -> Path:
         return absolute
     for old, new in LEGACY_PATH_PREFIXES:
         if relative == old or relative.startswith(old + '/'):
-            return PROJECT_ROOT / (new + relative[len(old):])
+            return Path(os.path.abspath(PROJECT_ROOT / (new + relative[len(old):])))
     return absolute
 
 

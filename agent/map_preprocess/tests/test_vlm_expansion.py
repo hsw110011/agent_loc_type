@@ -27,12 +27,9 @@ from agent.vlm.block_review import load_review_system
 
 
 def tier_for(kind: str, size: float, state: str = '退化') -> dict:
-    """单档模型输出；state=退化/不退化/未知/纵向退化。"""
+    """单档模型输出；state=退化/不退化/未知。"""
     def confident(**fields):
         return {**fields, **{f'{k}_confidence': '高' for k in fields}}
-    longitudinal = confident(road_geometry='非直线', longitudinal_structure='有变化')
-    if state == '纵向退化':
-        longitudinal = confident(road_geometry='明显直线' if kind == 'semantic' else '近似直线', longitudinal_structure='重复')
     if kind == 'semantic':
         weak = state == '退化'
         check = {'dominant_class': '植被', **confident(dominance='明显占优' if weak else '无单类明显占优',
@@ -43,16 +40,14 @@ def tier_for(kind: str, size: float, state: str = '退化') -> dict:
         check = {'relief': '平坦', **confident(raised_structure='无明显高出结构' if weak else '清晰',
                                               height_distinctiveness='低' if weak else '高'),
                  'height_comparisons': output_for('height', 'B')['height_check']['height_comparisons']}
-    check.update({'evidence': 'x', **longitudinal, 'uncertainty': '无'})
+    check.update({'evidence': 'x', 'uncertainty': '无'})
     tier = {'size_m': round(size), 'new_ring': '环带', 'evidence': f'{size:g} 证据',
             'data_check': {'evidence': 'x', 'status': '可用', 'data_confidence': '高', 'uncertainty': '无'},
             check_name(kind): check}
     if kind == 'semantic':
         check.update(road_comparisons=[{'position': '外侧', 'rgb_basis': '直接可见', 'rgb_evidence': '可见铺装',
                                        'semantic_road': '缺失' if weak else '完整'}])
-    check['longitudinal_comparisons'] = [{'position': '前段', 'observation': '左侧结构'},
-                                        {'position': '后段', 'observation': '左侧结构'}] if state == '纵向退化' else []
-    refs = ['A1', 'A2'] if state == '纵向退化' else ['R1' if kind == 'semantic' else 'H']
+    refs = ['R1' if kind == 'semantic' else 'H']
     check['verdict'] = {'result': '证据不足' if state == '未知' else state, 'reason': '外侧对照',
                         'evidence_refs': [] if state == '未知' else ['N', *refs]}
     if state == '未知':
@@ -151,7 +146,7 @@ class PromptSystemTests(unittest.TestCase):
         from agent.map_preprocess import run_vlm_expansion as cli
 
         config = {'block_features_enabled': True, 'vlm_review_enabled': True,
-                  'vlm_expansion_enabled': True, 'degradation_fusion_enabled': True, 'block_size_m': 75,
+                  'vlm_expansion_enabled': True, 'degradation_fusion_enabled': True, 'block_size_m': 40,
                   'vlm_expansion_image_px': 128}
         with patch.object(cli, 'load_manifest', return_value={'config': config}), \
                 patch.object(ve, 'run_vlm_expansion', return_value={'status': 'dry_run'}) as run, \
@@ -160,7 +155,7 @@ class PromptSystemTests(unittest.TestCase):
         settings = run.call_args.args[1]
         self.assertTrue(settings.vlm_expansion_enabled)
         self.assertTrue(settings.degradation_fusion_enabled)
-        self.assertEqual(tuple(settings.vlm_expansion_sizes_m), (100.,))
+        self.assertEqual(tuple(settings.vlm_expansion_sizes_m), (75.,))
         self.assertEqual(settings.vlm_expansion_image_px, GlobalPreprocessConfig().vlm_expansion_image_px)
 
     def test_bound_schema_uses_node6_fields_and_valid_tiers_only(self):
@@ -201,11 +196,11 @@ class PromptSystemTests(unittest.TestCase):
             self.assertIsNone(derive_tier(tier_for(kind, 80, '未知'), kind, rules)['degraded'])
 
     def test_reason_can_change_between_tiers(self):
-        """原原因消失而其它条件成立时仍退化：基准是侵入，当前档只有纵向重复。"""
+        """退化档位由模型 verdict 直接决定，保持退化结论。"""
         rules = load_review_system('semantic')['rules']
-        derived = derive_tier(tier_for('semantic', 80, '纵向退化'), 'semantic', rules)
+        derived = derive_tier(tier_for('semantic', 80, '退化'), 'semantic', rules)
         self.assertIs(derived['degraded'], True)
-        self.assertEqual(derived['degradation_type'], '纵向退化')
+        self.assertEqual(derived['degradation_type'], '退化')
         self.assertEqual(derived['matched_reasons'], ['vlm_verdict'])
 
     def test_legacy_height_tier_without_verdict_uses_confidence(self):
@@ -499,13 +494,13 @@ class PipelineTests(node5.BlockFeatureTests):
     def test_reason_change_is_recorded_per_tier(self):
         (one, _), _ = self.block_ids()
         path, _ = self.reviewed({one: {'semantic': 'degraded'}})
-        answer = answer_for('semantic', one, {80: '纵向退化', 100: '不退化'})
+        answer = answer_for('semantic', one, {80: '退化', 100: '不退化'})
         _, _, extents = self.expand(path, {(one, 'semantic'): answer})
         result = extents[(one, 'semantic')]
         tiers = {t['size_m']: t for t in result['tiers']}
         self.assertEqual(result['max_size_m'], 80)
         self.assertEqual(tiers[64]['degradation_type'], '退化')
-        self.assertEqual((tiers[80]['degradation_type'], tiers[80]['confirmed_reasons']), ('纵向退化', ['vlm_verdict']))
+        self.assertEqual((tiers[80]['degradation_type'], tiers[80]['confirmed_reasons']), ('退化', ['vlm_verdict']))
         self.assertEqual(tiers[80]['evidence'], '80 证据')
         self.assertEqual(tiers[100]['state'], '不退化')
 

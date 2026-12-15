@@ -4,6 +4,7 @@
 # 只保留一行不注释，流程跑到该节点为止；全部注释等于跑完整流程。
 # run_until: extract_road_graph        # Node 2：MaGRoad 道路提取
 # run_until: clean_road_graph          # Node 3：道路拓扑
+# run_until: detect_occluded_roads     # Node 3b：树冠遮挡双口连通检测（拓扑后即判，Node 8 汇入融合）
 # run_until: build_blocks_and_groups   # Node 4：布块与去重
 # run_until: compute_block_features    # Node 5：块级语义/高度指标（需要 GPU）
 # run_until: vlm_review_blocks         # Node 6：VLM 退化复核
@@ -21,8 +22,8 @@ tile_grid: 3
 max_tile_pixels: 160000000
 cache_enabled: true
 cache_dir: output/map_preprocess/cache
-# 小 Patch（75 m × 75 m）：Node 4 布块、Node 5 指标、Node 6 复核的基准尺寸；指标在原图分辨率上计算。
-block_size_m: 75
+# 小 Patch（40 m × 40 m）：Node 4 布块、Node 5 指标、Node 6 复核的基准尺寸；指标在原图分辨率上计算。
+block_size_m: 40
 # 跨边去重；关闭时保留各边独立布出的全部框。
 dedup_enabled: true
 # walk：剪除面积重叠至少 75% 且无独占道路覆盖的初始框；greedy：独立候选全局贪心覆盖。
@@ -44,7 +45,8 @@ road_topo_enabled: true
 fallback_resolution_m_per_px: 1.0
 analysis: auto  # auto（有 DSM 用高程）、semantic、height 或 both；--analysis 可覆盖
 block_features_enabled: true      # Node 5
-feature_semantic_max_road_pct: 15  # 语义初筛要求道路占比严格小于此值（%），且植被 > 65% 或植被+建筑 > 85%
+feature_semantic_max_road_pct: 10  # 语义初筛要求道路占比严格小于此值（%），有 tree 标签时还要求 tree > feature_semantic_min_tree_pct
+feature_semantic_min_tree_pct: 70  # 语义遮挡初筛树冠（raw_labels=4）占比下限（%）；0 关闭树冠过滤
 feature_semantic_min_clutter_pct: 85  # 建筑+植被混合区兜底阈值（%）
 feature_road_ref_min_samples: 3    # 路面基准最少有效 DSM 像元数
 feature_road_ref_min_valid_pct: 50  # 取样窗内道路像元的有效 DSM 覆盖率下限（%）
@@ -61,8 +63,13 @@ vlm_review_dsm_range_m: [-2, 8]   # DSM − 参考高程的固定线性色标（
 vlm_expansion_enabled: true       # Node 7，依赖 Node 6
 vlm_expansion_reasoning_effort: medium
 vlm_expansion_thinking_budget: 2048
-vlm_expansion_sizes_m: [100]      # Node 7 大 Patch（100 m × 100 m），须大于 block_size_m
-degradation_fusion_enabled: true  # Node 8，依赖 Node 7
+vlm_expansion_sizes_m: [75]       # Node 7 大 Patch（75 m × 75 m），须大于 block_size_m
+vlm_occlusion_bridge_enabled: true  # Node 3b：紧接道路拓扑之后的树冠遮挡双口候选范围提取与 VLM 连通判断，确认走廊直通 Node 8 融合
+vlm_occlusion_bridge_proposals_only: false  # false=送本地 VLM 判连通并产出遮挡 Patch 汇入 Node 8；true=仅输出规则候选 bbox 范围
+vlm_occlusion_bridge_reasoning_effort: medium
+vlm_occlusion_bridge_thinking_budget: 1024
+vlm_occlusion_bridge_max_tokens: 2048
+degradation_fusion_enabled: true  # Node 8，依赖 Node 7 / 3b
 vlm_localization_enabled: true    # Node 9，依赖 Node 8
 vlm_localization_reasoning_effort: medium
 vlm_localization_thinking_budget: 2048
@@ -83,10 +90,10 @@ scene_type_known:
 # VLM 失败、判“不确定”或置信度低时使用
 scene_type_fallback: wild
 
-# ===== 道路拓扑参数（Node 3）：仅用 MaGRoad 概率生成路网 =====
+# ===== 道路拓扑参数（Node 3）：MaGRoad 概率与语义道路取并集生成路网 =====
 road_topo:
 
-  classes:             # SegEarth 语义 mask：0=道路、1=建筑、2=植被（含裸地、草地、耕地）、255=无效
+  classes:             # SegEarth 语义 mask：0=道路、1=建筑、2=植被（含裸地、草地、耕地）、3=其它（含停车场、人行道、车辆）、255=无效
     road_id: 0
     traversable_ids: [2]
     impassable_ids: [1]
@@ -95,8 +102,8 @@ road_topo:
 
   steps:               # 每一步的开关
     preprocess: true
-    fuse: true  # 仅独立工具提供语义时生效
-    occlusion: true  # 仅独立工具提供语义时生效
+    fuse: true  # 主流程默认取 R|S 并集；仅独立工具使用 fuse 模式时生效
+    occlusion: true
     fill_holes: true
     smooth_mask: true
     area_regions: true
@@ -111,6 +118,7 @@ road_topo:
     regularize_junctions: true
     bridge_gaps: true
     connect_ends: true      # 路端接主路，参数用 gap 一节
+    prune_dead_ends: true   # 断口补接后剔除内部断头短路，参数用 prune 一节
     straighten_smooth: true
     refine_curvature: true
 
@@ -123,6 +131,9 @@ road_topo:
     elongation_ratio: 3.0            # r_only 块的长宽比下限
     elongation_min_skeleton_m: 20.0  # 或骨架长度下限
     source_tolerance_m: 1.0          # 点离 core 不超过该距离算 core
+    tree_close_m: 10.0               # 语义道路在植被/车辆像元内的受限闭运算核（米），0 关闭
+    r_touch_m: 2.0                   # 植被/车辆下 r_only 块与语义道路的邻接容差（米）
+    car_raw_id: 3                    # SegEarth-OV3 raw_labels 中的 car 类别 ID（null 关闭）
 
   occlusion:
     max_gap_m: 30.0
@@ -145,6 +156,8 @@ road_topo:
     filled_min_m: 25.0
     min_cycle_m: 40.0
     min_component_m: 50.0
+    dead_end_min_m: 50.0            # 断口补接后，短于该长度的内部断头短路删除
+    dead_end_border_margin_m: 15.0  # 端点距图边或无效区不超过该距离时保留（视为延伸出图的道路）
 
   junction:
     merge_m: 9.0

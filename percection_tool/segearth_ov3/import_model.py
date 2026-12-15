@@ -56,7 +56,7 @@ def import_model(source_dir: Path, output_dir: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-dir', type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument('--output-dir', type=Path, default=TOOL_DIR/'weights')
+    parser.add_argument('--output-dir', type=Path, default=TOOL_DIR.parents[2]/'models/perception/segearth_ov3')
     args = parser.parse_args(argv)
     try:
         print(import_model(args.source_dir, args.output_dir))

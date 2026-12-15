@@ -17,8 +17,8 @@ from ..utils import vlm_review_inputs as vi
 from ..utils.patch_fusion import MIXED_TYPE, fuse_patches
 
 # Rule 的中文结论 → 融合使用的类别；未列出的值按 unknown 处理，不进入融合
-DEGRADATION_LABELS = {'退化': 'degradation', '纵向退化': 'longitudinal_degradation', '不退化': 'non_degraded', '未知': 'unknown'}
-REGION_COLORS = {'degradation': (255, 70, 40), 'longitudinal_degradation': (40, 140, 255), MIXED_TYPE: (210, 60, 220)}
+DEGRADATION_LABELS = {'退化': 'degradation', '不退化': 'non_degraded', '未知': 'unknown'}
+REGION_COLORS = {'degradation': (255, 70, 40), MIXED_TYPE: (210, 60, 220)}
 PATCH_COLOR, BBOX_COLOR = (0, 230, 255), (255, 220, 0)
 
 
@@ -92,7 +92,7 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, regions: lis
                   fill='white', font=font, stroke_width=2, stroke_fill='black')
     kinds = sorted({region['degradation_type'] for region in regions})
     items = [*((REGION_COLORS[kind], kind) for kind in kinds), (PATCH_COLOR, 'source patch'), (BBOX_COLOR, 'bbox (index only)')]
-    vi.add_legend(image, items, 'Fused degraded regions (fill = union of confirmed windows)').save(output)
+    layout.save_figure(vi.add_legend(image, items, 'Fused degraded regions (fill = union of confirmed windows)'), output)
     return output
 
 
@@ -102,11 +102,21 @@ def run_degradation_fusion(manifest_path: str | Path, config: GlobalPreprocessCo
     manifest_path = resolve_path(manifest_path)
     manifest = load_manifest(manifest_path)
     extents_path = manifest['files'].get('degradation_extents')
-    if not extents_path:
+    bridges_path = manifest['files'].get('occluded_road_bridges')
+    bridge_patches: list[dict] = []
+    if bridges_path and resolve_path(bridges_path).is_file():
+        bridge_doc = read_json(resolve_path(bridges_path))
+        bridge_patches = list(bridge_doc.get('patches') or [])
+    if not extents_path and not bridge_patches:
         raise ValueError('需要先运行 Node 7（degradation_extents.json）')
-    document = read_json(resolve_path(extents_path))
-    resolution = document['resolution_m_per_px']
-    patches, skipped, not_degraded = patches_from_extents(document['extents'], resolution)
+    resolution = manifest['resolution_m_per_px']
+    patches, skipped, not_degraded = [], [], []
+    if extents_path and resolve_path(extents_path).is_file():
+        document = read_json(resolve_path(extents_path))
+        resolution = document['resolution_m_per_px']
+        patches, skipped, not_degraded = patches_from_extents(document['extents'], resolution)
+    if bridge_patches:
+        patches = [*patches, *bridge_patches]
     result = fuse_patches(patches, allowed_types=config.degradation_fusion_types, cross_type=config.degradation_fusion_cross_type)
     excluded, rejected, regions = skipped+result['excluded'], result['rejected'], result['regions']
     for item in rejected:
@@ -124,6 +134,7 @@ def run_degradation_fusion(manifest_path: str | Path, config: GlobalPreprocessCo
                             'count': len(regions), 'regions': regions, 'excluded': excluded, 'rejected': rejected,
                             'not_degraded': not_degraded})
         summary = {'status': 'completed', 'pipeline_version': PIPELINE_VERSION, 'patch_count': sum(region['source_patch_count'] for region in regions),
+                   'occlusion_bridge_patch_count': len(bridge_patches),
                    'region_count': len(regions), 'merged_region_count': sum(region['source_patch_count'] > 1 for region in regions),
                    'excluded_count': len(excluded), 'excluded_patch_ids': [item['patch_id'] for item in excluded],
                    'not_degraded_count': len(not_degraded), 'rejected_count': len(rejected), 'degradation_regions': relative_path(output),
@@ -139,7 +150,8 @@ def run_degradation_fusion(manifest_path: str | Path, config: GlobalPreprocessCo
 
 def fuse_degraded_patches(state: PreprocessState, *, config: GlobalPreprocessConfig) -> dict:
     expansion = (state.get('vlm_expansion') or {}).get('status')
-    if expansion in ('skipped', 'dry_run'):  # Node 7 没有产出 degradation_extents.json
+    bridge_patches = (state.get('vlm_occlusion_bridge') or {}).get('patch_count', 0)
+    if expansion in ('skipped', 'dry_run') and not bridge_patches:  # Node 7 没有产出 degradation_extents.json 且无遮挡直通 Patch
         return {'degradation_fusion': {'status': 'skipped', 'reason': f'node7_{expansion}'}}
     summary = run_degradation_fusion(state['manifest_path'], config, logger=logging.getLogger(f"map_preprocess.{state['task_id']}"))
     return {'degradation_fusion': summary}

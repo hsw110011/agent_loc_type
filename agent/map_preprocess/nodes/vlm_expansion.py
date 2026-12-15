@@ -352,7 +352,7 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, results: lis
     items = [(colors['semantic'], 'semantic max confirmed size'), (colors['height'], 'height max confirmed size'),
              ((255, 220, 0), 'base only (incomplete base data)')]
     output.parent.mkdir(parents=True, exist_ok=True)
-    vi.add_legend(image, items, 'Degraded extent (thick = expanded beyond base)').save(output)
+    layout.save_figure(vi.add_legend(image, items, 'Degraded extent (thick = expanded beyond base)'), output)
     return output
 
 

@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 from .config import PreprocessConfig
 
 
-NODE_ORDER = ('load_image_and_resolution', 'classify_scene_type', 'extract_road_graph', 'clean_road_graph', 'build_blocks_and_groups',
-              'compute_block_features', 'vlm_review_blocks', 'vlm_expand_blocks', 'fuse_degraded_patches', 'recommend_localization')
+NODE_ORDER = ('load_image_and_resolution', 'classify_scene_type', 'extract_road_graph', 'clean_road_graph',
+              'detect_occluded_roads', 'build_blocks_and_groups', 'compute_block_features',
+              'vlm_review_blocks', 'vlm_expand_blocks', 'fuse_degraded_patches', 'recommend_localization')
 # 流程算法版本：会改变节点结果的修改都要递增。写入 state.json 与 manifest，不同版本的结果不能直接比较。
 # 2：Node 5 高度 0 点只取语义路面、语义改为裁剪整图结果；Node 3 面状区域改用距离变换（与原膨胀差异约 0.001% 像元）
 # 3：DSM 高度分段改为 0-0.5 / 0.5-2 / >2 m（原 0.5-3 / >3 m），Node 6/7 高度图配色随之变化
@@ -48,10 +49,24 @@ NODE_ORDER = ('load_image_and_resolution', 'classify_scene_type', 'extract_road_
 # 37：Node 5 拼图标注实际初筛阈值、命中项和额外高程复核原因。
 # 38：沿路名义重叠改为 35%，语义初筛道路占比上限改为 15%。
 # 版本 40：Node 3 掩码拓扑排除与图像外边缘连通的纯白/纯黑填充边及拼接缝
-PIPELINE_VERSION = 40
+# 版本 41：Node 3 掩码拓扑改用 MaGRoad 概率与整图语义道路掩码并集（R | S），后续清洗、遮挡补路与拓扑提取沿用现有算法
+# 版本 42：Node 3 断口补接后迭代剔除短于 50 m 的内部断头短路（保留贴图边/无效区端点）
+# 版本 43：SegEarth-OV3 整图缓存保留细分 raw_labels；新增 Node 7b（detect_occluded_roads）树冠遮挡双口对角裁剪 VLM 连通检测，确认走廊直通 Node 8 融合
+# 版本 44：SegEarth-OV3 新增 parking lot / sidewalk 提示词并与 car 一并归入 other (3)，避免停车场与人行道混入道路掩码
+# 版本 45：Node 3 掩码拓扑改用门控并集（语义道路植被/车辆受限闭运算 + 非建筑跨分量桥接 r_only + 植被/车辆连通延伸 r_only）
+# 版本 46：Node 3 断头短路保留入树冠入口并补一轮近距路口合并；Node 3b 前移至拓扑后执行并防跨河；Node 6/7 语义图区分深绿树冠与浅绿草地，高程主路重度树冠遮挡触发退化
+# 版本 47：Node 3b 遮挡候选区域改为中心线建筑防挡 + 过渡铺装入树冠检测 + 互向对齐与跳边抑制，并支持 proposals_only 仅输出候选 bbox 范围与可视化
+# 版本 48：Node 3b 默认开启 VLM 连通判断（vlm_occlusion_bridge_proposals_only=false）并将确认的遮挡 Patch 正式汇入 Node 8 融合；要求入树冠路端边长 ≥ 25 m 剔除短毛刺假端；总览图输出 JPG
+# 版本 49：移除纵向退化（longitudinal_degradation）及对应 VLM 判据与融合类别
+# 版本 50：SegEarth-OV3 新增 water 归入 other；Node 6/7 语义合并为三类（road 含 car/parking/sidewalk、building、plant）+ water 归 other
+# 版本 51：Node 5 语义初筛道路占比上限 feature_semantic_max_road_pct 调整为 10%
+# 版本 52：Node 3 断头剔除不再豁免两端均断开的短孤立边（len(tips)==2 且 < dead_end_min_m 直接删除）
+# 版本 53：Node 6/7 语义 rule 明确“主体道路连续完整、仅局部极短缺口不计为 road_intrusion、不触发退化”
+# 版本 54：默认 Patch 改为 40 m（扩展 75 m）；Node 5 语义初筛新增 tree 占比下限 feature_semantic_min_tree_pct=70% 过滤非浓密树冠；Node 6/7 语义图拆分深绿 tree 与浅绿 grass 并聚焦树冠/树荫遮挡侵入道路判断
+PIPELINE_VERSION = 54
 ANALYSIS_MODES = ("auto", "semantic", "height", "both")
 # Node 8 可融合的退化类别；non_degraded、unknown 不属于已确认的退化，不能配置进融合
-FUSABLE_DEGRADATION_TYPES = ('degradation', 'longitudinal_degradation')
+FUSABLE_DEGRADATION_TYPES = ('degradation',)
 
 
 @dataclass(frozen=True)
@@ -145,7 +160,7 @@ class GlobalPreprocessConfig(PreprocessConfig):
     branch_review_enabled: bool = False
     review_top_n_edges: int = 10
     reviewer_type: str = 'pass_through'
-    block_size_m: float = 75.0
+    block_size_m: float = 40.0
     dedup_enabled: bool = True
     # walk：直接去除初始布块中的高重叠冗余框；greedy：独立候选全局贪心覆盖。
     dedup_method: str = 'walk'
@@ -194,10 +209,12 @@ class GlobalPreprocessConfig(PreprocessConfig):
     # 或阶跃低于路面的像元 step_below_pct > feature_height_below_max_pct（如路堤/高架，四周隔着台阶比路低）。>2m 占比大不算退化。
     feature_height_flat_min_pct: float = 90.
     feature_height_below_max_pct: float = 70.
-    # 语义退化：道路占比 < feature_semantic_max_road_pct 且（植被占比 > feature_semantic_min_plant_pct 或 植被+建筑 > feature_semantic_min_clutter_pct）（%）。
-    feature_semantic_max_road_pct: float = 15.
+    # 语义退化（树冠遮挡初筛）：道路占比 < feature_semantic_max_road_pct，有细分 tree 标签时还要求 tree > feature_semantic_min_tree_pct，
+    # 且（植被占比 > feature_semantic_min_plant_pct 或 植被+建筑 > feature_semantic_min_clutter_pct）（%）。
+    feature_semantic_max_road_pct: float = 10.
     feature_semantic_min_plant_pct: float = 65.
     feature_semantic_min_clutter_pct: float = 85.
+    feature_semantic_min_tree_pct: float = 70.
     # 每块输出 rgb/semantic/height/height_bands PNG 到 visualization/07_per_block_images/；null 为原分辨率。
     feature_vis_enabled: bool = True
     feature_vis_max_side: int | None = 1000
@@ -225,7 +242,7 @@ class GlobalPreprocessConfig(PreprocessConfig):
     vlm_review_dry_run: bool = False
     # Node 7：退化区域尺寸扩展（本地 Qwen）。基准为 block_size_m，同心逐档扩大，semantic/height 独立记录；需要 Node 6。
     vlm_expansion_enabled: bool = False
-    vlm_expansion_sizes_m: tuple[float, ...] = (100.,)
+    vlm_expansion_sizes_m: tuple[float, ...] = (75.,)
     # 发给 VLM 的图像边长（像素）；不超过客户端 VLM_MAX_IMAGE_PIXELS 时不再二次缩放
     vlm_expansion_image_px: int = 1024
     # thinking 语义同 vlm_review_thinking_budget，默认关闭
@@ -234,6 +251,24 @@ class GlobalPreprocessConfig(PreprocessConfig):
     vlm_expansion_max_tokens: int = 12288
     vlm_expansion_workers: int = 5
     vlm_expansion_dry_run: bool = False
+    # Node 3b：树冠遮挡双口连通检测（detect_occluded_roads，本地 Qwen）；紧接道路拓扑之后，用细分语义区分 tree 与 grass，
+    # 筛出入树冠候选双口并以 A/B 为对角紧裁剪送 VLM，确认连通的走廊直接产出 75 m 退化 Patch 送入 Node 8 融合。
+    vlm_occlusion_bridge_enabled: bool = False
+    vlm_occlusion_bridge_proposals_only: bool = False
+    vlm_occlusion_bridge_image_px: int = 768
+    vlm_occlusion_bridge_pad_m: float = 45.0
+    vlm_occlusion_bridge_min_edge_length_m: float = 25.0
+    vlm_occlusion_bridge_min_dist_m: float = 25.0
+    vlm_occlusion_bridge_max_dist_m: float = 300.0
+    vlm_occlusion_bridge_long_max_dist_m: float = 650.0
+    vlm_occlusion_bridge_thinking_budget: int | None = 1024
+    vlm_occlusion_bridge_reasoning_effort: str | None = None
+    vlm_occlusion_bridge_max_tokens: int = 2048
+    vlm_occlusion_bridge_temperature: float = 0.0
+    vlm_occlusion_bridge_max_retries: int = 1
+    vlm_occlusion_bridge_dry_run: bool = False
+    # 可选外部细分语义 GeoTIFF 路径（如 9 类 raw_labels.tif）；为空时自动读取 SegEarth-OV3 整图缓存中的 raw_labels
+    vlm_occlusion_bridge_raw_labels_path: str | None = None
     # Node 8：退化 Patch 按正面积重叠融合（纯几何，不调用 VLM）；需要 Node 7。
     degradation_fusion_enabled: bool = False
     degradation_fusion_types: tuple[str, ...] = FUSABLE_DEGRADATION_TYPES
@@ -264,7 +299,8 @@ class GlobalPreprocessConfig(PreprocessConfig):
     def __post_init__(self) -> None:
         super().__post_init__()
         for name in ('scene_vlm_reasoning_effort', 'vlm_review_reasoning_effort',
-                     'vlm_expansion_reasoning_effort', 'vlm_localization_reasoning_effort'):
+                     'vlm_expansion_reasoning_effort', 'vlm_occlusion_bridge_reasoning_effort',
+                     'vlm_localization_reasoning_effort'):
             if getattr(self, name) not in (None, 'low', 'medium', 'xhigh'):
                 raise ValueError(f'{name} 必须为 low、medium、xhigh 或 null')
         self._validate_features()
@@ -429,6 +465,33 @@ class GlobalPreprocessConfig(PreprocessConfig):
         if self.vlm_expansion_enabled and sizes[0] <= self.block_size_m:
             raise ValueError('vlm_expansion_sizes_m 必须都大于基准尺寸 block_size_m')
 
+    def _validate_occlusion_bridge(self) -> None:
+        for name in ('vlm_occlusion_bridge_enabled', 'vlm_occlusion_bridge_dry_run'):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f'{name} 必须为布尔值')
+        for name, low in (('vlm_occlusion_bridge_image_px', 128), ('vlm_occlusion_bridge_max_tokens', 256),
+                          ('vlm_occlusion_bridge_max_retries', 0)):
+            if type(getattr(self, name)) is not int or getattr(self, name) < low:
+                raise ValueError(f'{name} 必须为 >= {low} 的整数')
+        for name in ('vlm_occlusion_bridge_pad_m', 'vlm_occlusion_bridge_min_dist_m',
+                     'vlm_occlusion_bridge_max_dist_m', 'vlm_occlusion_bridge_long_max_dist_m'):
+            self._number(name, getattr(self, name), positive=True)
+        if self.vlm_occlusion_bridge_min_dist_m >= self.vlm_occlusion_bridge_max_dist_m:
+            raise ValueError('vlm_occlusion_bridge_min_dist_m 必须小于 vlm_occlusion_bridge_max_dist_m')
+        if self.vlm_occlusion_bridge_long_max_dist_m < self.vlm_occlusion_bridge_max_dist_m:
+            raise ValueError('vlm_occlusion_bridge_long_max_dist_m 不能小于 vlm_occlusion_bridge_max_dist_m')
+        self._number('vlm_occlusion_bridge_temperature', self.vlm_occlusion_bridge_temperature)
+        if not 0 <= self.vlm_occlusion_bridge_temperature <= 2:
+            raise ValueError('vlm_occlusion_bridge_temperature 必须在 [0, 2]')
+        budget = self.vlm_occlusion_bridge_thinking_budget
+        if budget is not None and (type(budget) is not int or budget < 0):
+            raise ValueError('vlm_occlusion_bridge_thinking_budget 必须为 None（不限）或 >= 0 的整数（0 = 关闭 thinking）')
+        if budget and budget + 512 > self.vlm_occlusion_bridge_max_tokens:
+            raise ValueError('vlm_occlusion_bridge_max_tokens 至少要比 vlm_occlusion_bridge_thinking_budget 多 512')
+        raw_path = self.vlm_occlusion_bridge_raw_labels_path
+        if raw_path is not None and (not isinstance(raw_path, str) or not raw_path.strip()):
+            raise ValueError('vlm_occlusion_bridge_raw_labels_path 必须为路径或 null')
+
     def _validate_features(self) -> None:
         if self.analysis not in ANALYSIS_MODES:
             raise ValueError(f"analysis 必须是 {ANALYSIS_MODES} 之一")
@@ -469,6 +532,7 @@ class GlobalPreprocessConfig(PreprocessConfig):
         if self.vlm_review_enabled and not self.block_features_enabled:
             raise ValueError('vlm_review_enabled 需要 block_features_enabled（复核对象是 Node 5 的退化块）')
         self._validate_expansion()
+        self._validate_occlusion_bridge()
         if self.feature_vis_max_side is not None and (type(self.feature_vis_max_side) is not int or self.feature_vis_max_side < 16):
             raise ValueError('feature_vis_max_side 必须为 >=16 的整数或 null')
         for name in ('block_features_enabled', 'feature_cache_enabled', 'feature_vis_enabled', 'feature_dsm_detrend'):
@@ -482,6 +546,9 @@ class GlobalPreprocessConfig(PreprocessConfig):
             self._number(name, getattr(self, name))
             if not 0 < getattr(self, name) < 100:
                 raise ValueError(f'{name} 必须在 (0, 100)')
+        self._number('feature_semantic_min_tree_pct', self.feature_semantic_min_tree_pct)
+        if not 0 <= self.feature_semantic_min_tree_pct < 100:
+            raise ValueError('feature_semantic_min_tree_pct 必须在 [0, 100)')
         if type(self.feature_dsm_ground_cells) is not int or not 2 <= self.feature_dsm_ground_cells <= 64:
             raise ValueError('feature_dsm_ground_cells 必须为 2~64 的整数')
         if type(self.feature_road_ref_min_samples) is not int or self.feature_road_ref_min_samples < 1:

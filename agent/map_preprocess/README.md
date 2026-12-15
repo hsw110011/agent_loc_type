@@ -94,12 +94,13 @@ bash agent/run_agent.sh --image input_geo_img/kitti_0930_0033_dom.tif \
 | 1 | `load_image_and_resolution` | 读原图尺寸与地理信息，算 m/px，划 3×3 归属区域；有 DSM 时检查与 RGB 对齐 | `image_path`、`dsm_path`、`config` | `image`、`tiles`、`resolution_m_per_px`、`resolution_source` | — | — |
 | 1b | `classify_scene_type`（`segmenter: magroad_scene`） | 本地 Qwen 只看整图缩略图判断结构化/非结构化，程序映射到 MaGRoad 权重（非结构化 `magroad_wild_checkpoint`，结构化 `magroad_urban_checkpoint`）；失败/不确定/低置信度用 `scene_type_fallback`；结束后关闭 VLM 服务 | `image_path`、`image`、`resolution_m_per_px` | `scene_type`（场景、来源、选用权重） | `scene_type.json`（输入、原始输出、决策） | `00_scene_type_inputs/` |
 | 2 | `extract_road_graph` | 整图道路图：默认用 Node 1b 选出的 MaGRoad 权重（按输入哈希 + 权重/阈值缓存） | `image_path`、`image`、`resolution_m_per_px` | `raw_road_graph_path`、`road_graph_cache`、`input_sha256` | `raw_road_graph.json` | — |
-| 3 | `clean_road_graph` | 掩码拓扑（仅 MaGRoad 概率生成路网，见“Node 3：掩码拓扑”）、外部约束、可选分支复核；`road_topo_enabled=false` 时回退旧的逐步清洗 | `fused_road_graph_path`（无补路时 `raw_road_graph_path`）、`image`、`resolution_m_per_px` | `clean_road_graph_path`、`clean_graph_overview_path` | `clean_road_graph.json`（保留边、删除边及原因、过滤统计） | `01_road_cleaning.png`；启用复核时 `branch_review_input.png` |
+| 3 | `clean_road_graph` | 掩码拓扑（MaGRoad 概率与整图语义道路门控并集生成路网，保留入树冠断头并做后置近邻合并，见“Node 3：掩码拓扑”）、外部约束、可选分支复核；`road_topo_enabled=false` 时回退旧的逐步清洗 | `fused_road_graph_path`（无补路时 `raw_road_graph_path`）、`image`、`resolution_m_per_px` | `clean_road_graph_path`、`clean_graph_overview_path` | `clean_road_graph.json`（保留边、删除边及原因、过滤统计） | `01_road_cleaning.png`；启用复核时 `branch_review_input.png` |
+| 3b | `detect_occluded_roads`（`vlm_occlusion_bridge_enabled`） | 紧接道路拓扑之后，用整图细分语义（`raw_labels`，区分 `tree` 与 `grass`，亦支持外部 GeoTIFF）筛出入树冠候选双口，以 A/B 为对角裁剪三图送本地 Qwen 判连通（含跨河核查），确认走廊沿 Hermite 曲线直接生成 75 m 退化 Patch 汇入 Node 8 | `clean_road_graph_path`、`image_path`、`resolution_m_per_px` | `vlm_occlusion_bridge`（摘要） | `occluded_road_bridges.json`；`extensions.vlm_occlusion_bridge` | `01c_occlusion_bridges.jpg`、`01d_occlusion_bridge_inputs/` |
 | 4 | `build_blocks_and_groups` | 沿每条边按 48.75 m 弧长步长布 75 m 块→保留道路覆盖的几何去重→块邻接与分组，写 manifest | `clean_road_graph_path`、`image`、`tiles`、`resolution_m_per_px` 等 | `manifest_path` | `manifest.json`（nodes/edges/blocks/groups/dedup_stats/files） | `02_road_topology.png`、`03_blocks_initial.png`、`04_blocks_final.png` |
 | 5 | `compute_block_features`（`block_features_enabled`） | 计算块级语义及可选相对路面高度统计，按阈值筛选候选块并记录缺失数据 | `manifest_path` | `block_features`（摘要、可用和缺失数据） | `blocks[].features`、`blocks[].review_types_available`、`block_features.json` | `05_blocks_degraded.png`、`06_degraded_block_sheets/`、`07_per_block_images/` |
 | 6 | `vlm_review_blocks`（`vlm_review_enabled`，需 Node 5） | 本地 Qwen 独立复核候选块命中的语义或高程支路，按退化证据保留候选结论 | `manifest_path` | `vlm_review`（失败、未确认块） | `blocks[].vlm_review`、`degraded_scenes.json`、`vlm_review.json`、`vlm_review/`、`manifest_before_vlm_review.json` | `09_vlm_review.png`、`10_vlm_review_inputs/` |
 | 7 | `vlm_expand_blocks`（`vlm_expansion_enabled`，需 Node 6） | 对 Node 6 确认退化的支路，中心不变，扩展到 100 m（`vlm_expansion_sizes_m`）判断退化是否延续，程序计算连续确认的最大已测试尺寸；semantic 与 height 独立记录，不改块和 Node 6 结论 | `manifest_path`、`vlm_review` | `vlm_expansion`（摘要） | `degradation_extents.json`、`vlm_expansion.json`、`vlm_expansion/`；`extensions.vlm_expansion` | `11_vlm_expansion.png`、`12_vlm_expansion_inputs/` |
-| 8 | `fuse_degraded_patches`（`degradation_fusion_enabled`，需 Node 7） | 把 Node 7 每条完成支路的最大确认窗口作为 Patch，按正面积重叠求连通分组并计算真实并集；纯几何，不调用 VLM，不改前序结论 | `manifest_path`、`vlm_expansion` | `degradation_fusion`（摘要） | `degradation_regions.json`；`extensions.degradation_fusion` | `13_degradation_fusion.png` |
+| 8 | `fuse_degraded_patches`（`degradation_fusion_enabled`，需 Node 7 或 3b） | 把 Node 7 每条完成支路的最大确认窗口及 Node 3b 确认的遮挡走廊 Patch 按正面积重叠求连通分组并计算真实并集；纯几何，不调用 VLM，不改前序结论 | `manifest_path`、`vlm_expansion`、`vlm_occlusion_bridge` | `degradation_fusion`（摘要） | `degradation_regions.json`；`extensions.degradation_fusion` | `13_degradation_fusion.png` |
 | 9 | `recommend_localization`（`vlm_localization_enabled`，需 Node 8） | 本地 Qwen 逐融合区域推荐一种辅助定位方式（gps / lidar_inertial_slam / wheel_imu_odometry）；模型不接触坐标，bbox 等由程序按区域 ID 补回；不改 Node 8 结果 | `manifest_path`、`degradation_fusion` | `localization_recommendation`（逐区域摘要） | `localization_recommendations.json`、`localization_recommendation/`；`extensions.localization_recommendation` | `14_localization_recommendation.png`、`15_localization_inputs/` |
 | — | `refresh_global_manifest` | 把扩展节点摘要与全部节点快照路径同步到 manifest，并汇总最终结论 | `manifest_path` 及扩展字段 | `final_summary` | 更新 `manifest.json` | — |
 
@@ -182,8 +183,8 @@ SHA256、分辨率、推理配置、完整 checkpoint SHA256（或 dummy 图文�
 自定义注入 `run_pipeline(..., extractor=...)` 时，只有提供稳定字符串 `cache_key`
 才启用缓存；调用者需把实现及参数版本编码进 key，否则默认不缓存。
 
-Node 3 掩码拓扑（`road_topo.run_arrays`：R/S 融合、骨架化、遮挡补全、面状区域、剪枝等）也缓存在 `<cache_dir>/road_topo/`（`nodes/road_topo_cache.py`）。
-键为 MaGRoad 缓存键 + 图像尺寸/分辨率 + 配置的 `road_topo` 一节 + `utils/road_topo.py` 源码哈希；
+Node 3 掩码拓扑（`road_topo.run_arrays`：R/S 并集、遮挡补全、骨架化、面状区域、剪枝等）也缓存在 `<cache_dir>/road_topo/`（`nodes/road_topo_cache.py`）。
+键为 MaGRoad 缓存键 + 整图语义缓存键 + 图像尺寸/分辨率 + 配置的 `road_topo` 一节 + `utils/road_topo.py` 源码哈希；
 同一输入再次运行直接读出路网、每步统计和 `01b_road_topo/` 图（河西十几分钟 → 秒级），之后的清洗、语义路线和布块照常计算。
 改 Node 4 及之后的参数仍命中；改 `road_topo` 参数或代码自动失效；修改 run_arrays 之前的输入准备要递增 `road_topo_cache.CACHE_VERSION`。
 关闭 `cache_enabled`、Node 2 未缓存时不缓存。`filter_stats.road_topo.cache_hit` 记录是否命中，命中时 `steps` 的耗时为首次计算时的值。
@@ -239,7 +240,7 @@ route 必须整条落在缓冲区；ROI 以 <=0.5px 采样检查，每个样点�
 
 | 参数 | 默认 | 含义 |
 | --- | --- | --- |
-| `block_size_m` / `block_overlap_ratio` | 75 / .35 | 方块物理边长和沿路名义重叠；默认步长 48.75 m |
+| `block_size_m` / `block_overlap_ratio` | 40 / .35 | 方块物理边长和沿路名义重叠；默认步长 26 m |
 | `blocks_per_group` / `group_overlap_blocks` | 3 / 1 | 连续组大小与共享块数；末组保留剩余实际块 |
 | `long_edge_strategy` | split_continuous | 连续覆盖；sparse3 只取贴起点/中点/贴终点三块并 warning |
 | `context_size_m` | 300 | 上下文方窗大小，null 关闭；只记录几何，不裁图 |
@@ -436,15 +437,15 @@ Node 4（未重新推理模型），新产物为
 
 ## Node 3：掩码拓扑（`utils/road_topo.py`）
 
-默认从 MaGRoad 概率直接构建拓扑。跳过语义融合及依赖语义的遮挡补路，保留几何拓扑规则。
+默认以整图语义分割道路掩码 S（SegEarth-OV3 已将 `parking lot`、`sidewalk`、`car` 拆入 `other (3)`）为底，采用门控并集（`gated_union`）结合 MaGRoad 概率掩码 R 生成道路掩码，后续遮挡补路、清洗、50 m 内部断头短路剔除与几何拓扑规则沿用现有算法。
 
 `pipeline.yaml` 开启 `road_topo_enabled`，路网直接由掩码生成，不再使用 MaGRoad 的稀疏图，也不再运行下面几节的旧清洗（语义路线、骨架补漏、贯通路网、`min_edge_score` 过滤都不生效）。全部参数在 `pipeline.yaml` 的 `road_topo` 一节（米制），每一步可单独开关。
 
-1. **输入**：`road_probability.npy` 线性上采样到原图后按 `road_thresh`（0.18）二值化得到 R；整图语义的道路类得到 S。需要真实的道路提取模型，dummy 分割器没有概率图，开启时报错。
-2. **融合**：core = R∩S；S 独有的部分丢弃；R 独有的连通块只有桥接 core 或细长地延长主干时才并入。缝隙被植被占据且方向对得上时补路，建筑上一律不补。
+1. **输入**：`road_probability.npy` 线性上采样到原图后按 `road_thresh`（0.18）二值化得到 R；整图语义的道路类得到 S（均排除 GeoTIFF 无效区及与外边缘连通的纯白/纯黑填充边）。需要真实的道路提取模型，dummy 分割器没有概率图，开启时报错。
+2. **门控并集与遮挡补路**：主流程先对 S 在植被/车辆像元内做 `tree_close_m`（10 m）受限闭运算补平树冠凹口；再按两步并入 `r_only`：跨分量桥接（任意非建筑像元，修复主路边缘被误标为停车场/人行道的断口）与植被/车辆区内的连通细长延伸（`r_touch_m` 2 m 容差，屏蔽停车场内部通道与孤立误检）。随后按语义可穿越/不可穿越类在植被遮挡缝隙处补路，建筑上一律不补。
 3. **骨架转图**，迭代剔除毛刺、短的 filled 分支、面状区域内部分支、小环、孤立碎片。
 4. **路口**：合并近距节点（隔着建筑不合并）、合并窄长环（隔离带造成的双线）、双节点合成十字路口、主路拉直并把支路接到主路上；三臂互不共线的真 Y 形不动。
-5. **补断口**：路端互连（30 m 内，或方向偏差 10° 内时放宽到 80 m）、路端接主路（30 m 内），都不穿过建筑。连接后旧端点并入边，补上的长度记在 `filled_m`。
+5. **补断口与断头短路剔除**：路端互连（30 m 内，或方向偏差 10° 内时放宽到 80 m）、路端接主路（30 m 内），都不穿过建筑。连接后旧端点并入边，补上的长度记在 `filled_m`。随后迭代删除短于 `dead_end_min_m`（50 m）且端点不贴图边或无效区边界（`dead_end_border_margin_m` 15 m）的内部断头短路，并合并退化出的度 2 节点。
 6. **形状**：近似直线的边拉直，其余 Chaikin 圆滑，最后拟合成“直线段 + 圆角”，相对原路径偏差不超过 3 m。
 
 边除了原有字段，还有 `road_topo_source`（core/filled）、`width_m`、`filled_m`；节点有 `node_type`（junction/endpoint）。`dropped_edges` 里被删的分支 reason=`road_topo`。`edge_score` 只用于块预算排序。节点度超过 `road_max_node_degree` 时仍由 `split_crowded_junctions` 拆分。
@@ -626,7 +627,7 @@ height_bands 按分段离散着色，与 `height_band_pct` 一致。
 
 | 字段 | 条件 |
 | --- | --- |
-| `semantic_degraded` | 语义分支启用时判断：道路 < `feature_semantic_max_road_pct`（15%）且 植被 > `feature_semantic_min_plant_pct`（65%），即植被覆盖、几乎无路。语义分支关闭时为 null |
+| `semantic_degraded` | 语义分支启用时判断：道路 < `feature_semantic_max_road_pct`（10%）且 植被 > `feature_semantic_min_plant_pct`（65%），即植被覆盖、几乎无路。语义分支关闭时为 null |
 | `height_degraded` | 有 DSM 时任一满足即为 true：① `0-0.5m` 段 > `feature_height_flat_min_pct`（90%），整块几乎和路面一样平；② **阶跃低于**路面的像元 `step_below_pct` > `feature_height_below_max_pct`（70%），如路堤、高架，四周隔着台阶比路低；缓坡低于不算。`>2m`（及 `0.5-2m`）占比大不算退化。无 DSM 为 null |
 | `degraded` | 任一启用分支命中即为 true，供 Node 5 诊断和可视化 |
 
@@ -959,7 +960,7 @@ JSON、Schema 或规则校验失败时，把错误信息反馈给模型重试；
 
 上面的取值只是结构示例。State 与 `extensions.localization_recommendation` 存摘要：`status`（completed/partial/dry_run）、`method_counts`、`regions`（不含几何轮廓和文本）、`failed_region_ids`、`errors`；路径写入 `files.localization_recommendations`、`files.localization_recommendation_overview`。重跑 Node 8 后需要重跑 Node 9。
 
-- `feature_semantic_max_road_pct`（默认 `15`）、`feature_semantic_min_plant_pct`（默认 `65`）、`feature_semantic_min_clutter_pct`（默认 `85`）：语义初筛条件为 `road < max_road` 且（`plant > min_plant` 或 `plant + building > min_clutter`）。
+- `feature_semantic_max_road_pct`（默认 `10`）、`feature_semantic_min_tree_pct`（默认 `70`，`0` 关闭）、`feature_semantic_min_plant_pct`（默认 `65`）、`feature_semantic_min_clutter_pct`（默认 `85`）：语义遮挡初筛条件为 `road < max_road`，有细分 `tree` 标签时要求 `tree > min_tree`，且（`plant > min_plant` 或 `plant + building > min_clutter`）。
 - `vlm_review_max_retries`（默认 `1`）：Node 6 发生 `VLMError`、JSON 解析或 Schema 校验失败时的重试次数。
 - Node 7 对贴近图像边界的块支持向图像内侧平移扩展（`inward_window`），不再仅因贴边裁剪而停在基准尺寸。
 - Node 9 独立重跑入口：`.venv/bin/python -m agent.map_preprocess.run_localization_recommendation --manifest <manifest.json> [--dry-run]`。

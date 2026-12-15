@@ -70,7 +70,7 @@ def load_review_system(review_type: str, root: str | Path | None = None) -> dict
     for index, decision in enumerate(decisions):
         if decision['result'] is not None and type(decision['result']) is not bool:
             raise ValueError('decision.result 必须为 boolean/null')
-        labels = ('未知',) if decision['result'] is None else ('退化', '纵向退化') if decision['result'] else ('不退化',)
+        labels = ('未知',) if decision['result'] is None else ('退化',) if decision['result'] else ('不退化',)
         if decision.get('degradation_type') not in labels:
             raise ValueError('decision.degradation_type 与 result 不一致')
         if not decision['when'] and index != len(decisions)-1:
@@ -126,13 +126,13 @@ _NON_DEGRADED_REASON = re.compile(
     r'(?:判(?:定)?(?:为)?不退化|匹配不退化|整体不退化|该?区域[^，。；]{0,6}不退化|不构成退化|无(?:明确)?退化证据)'
 )
 _DEGRADED_REASON = re.compile(
-    r'(?<![不非未无没])(?<!并非)(?<!不是)(?:判(?:定)?(?:为)?(?:纵向)?退化|构成(?:纵向)?退化|满足(?:纵向)?退化条件)'
+    r'(?<![不非未无没])(?<!并非)(?<!不是)(?:判(?:定)?(?:为)?退化|构成退化|满足退化条件)'
 )
 
 
 def _verdict_contradicts_reason(verdict: dict) -> bool:
     result, reason = verdict['result'], verdict['reason']
-    if result in ('退化', '纵向退化'):
+    if result == '退化':
         return bool(_NON_DEGRADED_REASON.search(reason))
     if result == '不退化':
         return bool(_DEGRADED_REASON.search(reason))
@@ -150,9 +150,6 @@ def verdict_evidence_problem(check: dict, data: dict, ring_evidence: str | None)
         return 'insufficient_data'
 
     refs = set(verdict['evidence_refs'])
-    positions = check['longitudinal_comparisons']
-    along = {f'A{i}' for i, item in enumerate(positions, 1)
-             if item['position'].strip() and item['observation'].strip()}
     if 'road_comparisons' in check:
         primary_filled = {f'R{i}' for i, item in enumerate(check['road_comparisons'], 1)
                           if item['position'].strip() and item['rgb_evidence'].strip()}
@@ -167,17 +164,9 @@ def verdict_evidence_problem(check: dict, data: dict, ring_evidence: str | None)
         primary = {'H'} if check['height_comparisons']['road_and_surroundings'].strip() else set()
         primary_filled = set(primary)
     ring = {'N'} if ring_evidence and ring_evidence.strip() else set()
-    if not refs or refs - (primary_filled | along | ring) or (ring_evidence is not None and 'N' not in refs):
+    if not refs or refs - (primary_filled | ring) or (ring_evidence is not None and 'N' not in refs):
         return 'invalid_evidence_refs'
-    if verdict['result'] == '纵向退化':
-        if (not {'A1', 'A2'} <= refs
-                or len({item['position'].strip() for item in positions}) < 2
-                or check['road_geometry'] not in ('明显直线', '近似直线')
-                or check['longitudinal_structure'] != '重复'
-                or check['road_geometry_confidence'] == '低'
-                or check['longitudinal_structure_confidence'] == '低'):
-            return 'insufficient_longitudinal_evidence'
-    elif not refs & primary:
+    if not refs & primary:
         return 'insufficient_structure_evidence'
     return None
 
@@ -205,7 +194,7 @@ def derive_review(output: dict, rules: dict, *, evidence_problem: str | None = N
         label = '证据不足' if evidence_problem else verdict['result']
         decision = {
             'reason': evidence_problem or 'vlm_verdict',
-            'result': {'退化': True, '纵向退化': True, '不退化': False, '证据不足': None}[label],
+            'result': {'退化': True, '不退化': False, '证据不足': None}[label],
             'degradation_type': '未知' if label == '证据不足' else label,
             'when': {},
         }
@@ -226,8 +215,7 @@ def derive_review(output: dict, rules: dict, *, evidence_problem: str | None = N
         trace.update(reason=verdict['reason'], **{field: check[field] for field in
                                                 ('road_comparisons', 'height_comparisons') if field in check})
         if 'evidence_refs' in verdict:
-            trace.update(evidence_refs=verdict['evidence_refs'],
-                         longitudinal_comparisons=check['longitudinal_comparisons'])
+            trace.update(evidence_refs=verdict['evidence_refs'])
         if evidence_problem:
             trace['override'] = {'reason': evidence_problem, 'original_verdict': verdict['result']}
         candidate_reasons = []

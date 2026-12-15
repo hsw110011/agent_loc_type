@@ -20,6 +20,7 @@ class PreprocessState(TypedDict, total=False):
     block_features: dict[str, Any]
     vlm_review: dict[str, Any]
     vlm_expansion: dict[str, Any]
+    vlm_occlusion_bridge: dict[str, Any]  # Node 3b：树冠遮挡双口连通检测摘要，完整结果在 state/occluded_road_bridges.json
     degradation_fusion: dict[str, Any]  # Node 8：融合摘要，完整区域在 state/degradation_regions.json
     localization_recommendation: dict[str, Any]  # Node 9：逐区域推荐摘要，完整结果在 state/localization_recommendations.json
     final_summary: dict[str, Any]       # manifest 同步时汇总：conclusion = degraded / no_degradation / incomplete

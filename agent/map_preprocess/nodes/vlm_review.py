@@ -59,13 +59,29 @@ def backup_path(manifest_path: str | Path) -> Path:
 
 
 def _semantic_labels(manifest: dict, config: GlobalPreprocessConfig, segmenter: Any, logger: logging.Logger) -> np.ndarray:
-    """整图语义（语义路线已缓存，工作网格见 semantic_roads_resolution_m）；低置信度像元记为 other，与 Node 5 一致。"""
-    from .semantic_roads import whole_image_semantic
+    """整图语义（工作网格见 semantic_roads_resolution_m）；Node 6/7 合并 road（含 car/parking/sidewalk）、building、
+    拆分深绿 tree（raw=4）与浅绿 grass/低矮植被（plant），water(9) 与低置信度记为 other。"""
+    from .semantic_roads import whole_image_raw_semantic, whole_image_semantic
     state = {'image': manifest['image'], 'resolution_m_per_px': manifest['resolution_m_per_px'],
              'input_sha256': manifest['input_sha256'], 'image_path': manifest['image']['path']}
     labels, confidence, info = whole_image_semantic(state, config, segmenter, logger)
+    merged = bf.semantic_labels(labels, confidence, config.feature_min_class_confidence)
+    raw, _ = whole_image_raw_semantic(state, config, segmenter, logger)
+    if raw is not None and raw.shape == merged.shape:
+        # SegEarth-OV3 PROMPTS: 3=car, 4=tree, 7=parking lot, 8=sidewalk, 9=water
+        valid_conf = (merged != bf.IGNORE)
+        if confidence is not None and config.feature_min_class_confidence > 0:
+            valid_conf &= confidence >= config.feature_min_class_confidence
+        road_like = np.isin(raw, (3, 7, 8)) & valid_conf
+        tree_like = (raw == bf.RAW_TREE_ID) & valid_conf
+        if road_like.any() or tree_like.any():
+            merged = merged.copy()
+            if road_like.any():
+                merged[road_like] = bf.ROAD
+            if tree_like.any():
+                merged[tree_like] = bf.TREE
     logger.info('Node 6 整图语义：%s（cache_hit=%s）', info['working_size'], info['cache_hit'])
-    return bf.semantic_labels(labels, confidence, config.feature_min_class_confidence)
+    return merged
 
 
 def _payload(block: dict, review_type: str, edge: dict | None, geometry: dict, stats: dict | None,
@@ -126,7 +142,7 @@ DSM_DESCRIPTION = ('高程着色：高程图使用 Viridis 连续伪彩色色带
 def color_description(kind: str) -> str:
     """专题图颜色含义（Node 6、Node 7 共用）；输入图都不画道路拓扑线。"""
     if kind == 'semantic':
-        return '语义颜色：红色=道路或硬化地面；绿色=植被；蓝色=建筑；品红=其它或分类不确定；深灰=无数据。'
+        return '语义颜色：红色=道路或硬化地面；深绿色=树木/树冠（高大植被，可遮挡道路）；浅绿色=草地/农田等低矮植被；蓝色=建筑；品红=其它（含水体）或分类不确定；深灰=无数据。'
     return DSM_DESCRIPTION
 
 
@@ -400,7 +416,7 @@ def scene_record(block: dict) -> dict:
                         'candidate_reasons': review['reviews'][k]['derived']['candidate_reasons'],
                         'consistency_failures': review['reviews'][k]['derived']['consistency_failures'],
                         'evidence': _check(o)['evidence'],
-                        **{field: _check(o)[field] for field in ('road_comparisons', 'height_comparisons', 'longitudinal_comparisons', 'verdict') if field in _check(o)},
+                        **{field: _check(o)[field] for field in ('road_comparisons', 'height_comparisons', 'verdict') if field in _check(o)},
                         'field_confidence': {f: v for f, v in _check(o).items() if f.endswith('_confidence')},
                         'uncertainty': _check(o)['uncertainty'],
                         'data_confidence': o['data_check']['data_confidence']} for k, o in outputs.items()}}
@@ -442,7 +458,7 @@ def render_overview(manifest: dict, config: GlobalPreprocessConfig, output: Path
              ((255, 255, 255), f"not degraded (dashed): {counts['rejected']}"),
              ((255, 220, 0), f"unverified: {counts['error']}")]
     output.parent.mkdir(parents=True, exist_ok=True)
-    vi.add_legend(image, items, 'VLM verification of degraded blocks').save(output)
+    layout.save_figure(vi.add_legend(image, items, 'VLM verification of degraded blocks'), output)
     return output
 
 

@@ -119,6 +119,92 @@ def preprocess_masks(road: np.ndarray, semantic: np.ndarray, cfg: SimpleNamespac
 
 # ---------- 2. 融合 ----------
 
+def union_masks(R: np.ndarray, S: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """取道路提取掩码 R 与语义道路掩码 S 的并集；全部并集像元均视为 core。"""
+    mask = (R | S).astype(np.uint8)
+    rejected = np.zeros_like(mask)
+    info = {'source': 'union', 'core_px': int(mask.sum()), 'r_px': int(R.sum()), 's_px': int(S.sum()),
+            'r_and_s_px': int((R & S).sum()), 'r_only_px': int((R & (1-S)).sum()), 's_only_px': int((S & (1-R)).sum())}
+    return mask, mask, rejected, info
+
+
+def gated_union_masks(R: np.ndarray, S: np.ndarray, semantic: np.ndarray, cfg: SimpleNamespace, gsd: float,
+                      raw_semantic: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """门控并集：以语义道路 S 为底，先在植被/车辆内做受限闭运算补平树冠凹口，再按两步并入 MaGRoad 独有部分 r_only：
+    1) 非建筑区跨分量桥接：连接 >= 2 个原本断开的 S 连通分量的 r_only 块直接放行（修复主路被误标成停车场/人行道的断口）；
+    2) 植被/车辆区连通延伸：仅在植被或车辆像元上，且在 r_touch_m 内接触 S 且呈细长状的 r_only 块放行（屏蔽停车场内部通道与孤立误检）。
+    """
+    height, width = R.shape
+    is_plant = np.isin(semantic, cfg.classes.traversable_ids)
+    car_raw_id = getattr(cfg.fusion, 'car_raw_id', 3)
+    is_car = (raw_semantic == car_raw_id) if (raw_semantic is not None and car_raw_id is not None) else np.zeros((height, width), bool)
+    is_allowed = is_plant | is_car
+    is_not_building = (~np.isin(semantic, cfg.classes.impassable_ids)) & (semantic != cfg.classes.nodata_id)
+
+    tree_close_m = float(getattr(cfg.fusion, 'tree_close_m', 10.0))
+    if tree_close_m > 0 and S.any():
+        closed = cv2.morphologyEx(S, cv2.MORPH_CLOSE, _ellipse(tree_close_m, gsd))
+        tree_filled = (closed > 0) & (S == 0) & is_allowed
+        s_plus = (S | tree_filled).astype(np.uint8)
+    else:
+        tree_filled = np.zeros((height, width), bool)
+        s_plus = S.copy()
+
+    # Pass 1：跨分量桥接（任意非建筑像元）
+    r_any = ((R > 0) & (s_plus == 0) & is_not_building).astype(np.uint8)
+    _, s_cc = cv2.connectedComponents(s_plus, connectivity=8)
+    count, r_cc, stats, _ = cv2.connectedComponentsWithStats(r_any, connectivity=8)
+    bridge_any = np.zeros(count, bool)
+    k3 = np.ones((3, 3), np.uint8)
+    bridge_blocks = 0
+    for index in range(1, count):
+        left, top, box_w, box_h, _ = stats[index]
+        x0, y0, x1, y1 = max(left-1, 0), max(top-1, 0), min(left+box_w+1, width), min(top+box_h+1, height)
+        block = (r_cc[y0:y1, x0:x1] == index).astype(np.uint8)
+        touched = np.unique(s_cc[y0:y1, x0:x1][cv2.dilate(block, k3) > 0])
+        if touched[touched > 0].size >= 2:
+            bridge_any[index] = True
+            bridge_blocks += 1
+    bridged_px = bridge_any[r_cc]
+    s_bridged = (s_plus | bridged_px).astype(np.uint8)
+
+    # Pass 2：植被/车辆区内的连通延伸（r_touch_m 容差防止 1-2 m 窄缝截断）
+    r_plant = ((R > 0) & (s_bridged == 0) & is_allowed).astype(np.uint8)
+    _, s_cc2 = cv2.connectedComponents(s_bridged, connectivity=8)
+    count2, r_cc2, stats2, _ = cv2.connectedComponentsWithStats(r_plant, connectivity=8)
+    r_touch_m = float(getattr(cfg.fusion, 'r_touch_m', 2.0))
+    k_touch = _ellipse(r_touch_m, gsd) if r_touch_m > 0 else k3
+    pad = k_touch.shape[0]//2+1
+    accepted2 = np.zeros(count2, bool)
+    extension_blocks = 0
+    for index in range(1, count2):
+        left, top, box_w, box_h, _ = stats2[index]
+        x0, y0, x1, y1 = max(left-pad, 0), max(top-pad, 0), min(left+box_w+pad, width), min(top+box_h+pad, height)
+        block = (r_cc2[y0:y1, x0:x1] == index).astype(np.uint8)
+        touched = np.unique(s_cc2[y0:y1, x0:x1][cv2.dilate(block, k_touch) > 0])
+        touched = touched[touched > 0]
+        if touched.size >= 2 or (touched.size == 1 and _is_elongated(block, cfg, gsd)):
+            accepted2[index] = True
+            extension_blocks += 1
+    ext_px = accepted2[r_cc2]
+
+    mask = (s_bridged | ext_px).astype(np.uint8)
+    rejected = ((R > 0) & (mask == 0)).astype(np.uint8)
+    info = {
+        'source': 'gated_union',
+        'core_px': int(mask.sum()),
+        'r_px': int(R.sum()),
+        's_px': int(S.sum()),
+        'tree_filled_px': int(tree_filled.sum()),
+        'bridge_blocks': bridge_blocks,
+        'bridge_px': int(bridged_px.sum()),
+        'extension_blocks': extension_blocks,
+        'extension_px': int(ext_px.sum()),
+        'r_rejected_px': int(rejected.sum()),
+    }
+    return mask, mask, rejected, info
+
+
 def fuse_masks(R: np.ndarray, S: np.ndarray, cfg: SimpleNamespace, gsd: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """core = R∩S；s_only 丢弃；r_only 的连通块只有桥接 core 或细长地延长主干时才并入。
 
@@ -453,6 +539,80 @@ def prune_isolated(graph: nx.MultiGraph, ctx: SimpleNamespace) -> int:
             graph.remove_nodes_from(nodes)
             removed += 1
     return removed
+
+
+def _near_valid_border(point: tuple[float, float], semantic: np.ndarray, nodata_id: int, margin_px: float) -> bool:
+    """端点距图像外边缘或无效区（nodata_id）不超过 margin_px 时返回 True，避免误删延伸出图的道路。"""
+    if margin_px <= 0:
+        return False
+    h, w = semantic.shape
+    x, y = float(point[0]), float(point[1])
+    if x <= margin_px or x >= w-1-margin_px or y <= margin_px or y >= h-1-margin_px:
+        return True
+    radius = int(math.ceil(margin_px))
+    cx, cy = int(round(x)), int(round(y))
+    x0, x1 = max(0, cx-radius), min(w, cx+radius+1)
+    y0, y1 = max(0, cy-radius), min(h, cy+radius+1)
+    window = semantic[y0:y1, x0:x1]
+    nodata = window == nodata_id
+    if not nodata.any():
+        return False
+    ys, xs = np.nonzero(nodata)
+    return bool((((xs+x0-x)**2+(ys+y0-y)**2) <= margin_px**2).any())
+
+
+def _enters_tree(graph: nx.MultiGraph, tip: int, data: dict, ctx: SimpleNamespace) -> bool:
+    """端点正前方 2–15 m 进入细分语义 tree（树冠）时返回 True：属被树冠截断的道路入口，不当作断头短路删除。"""
+    raw = getattr(ctx, 'raw_semantic', None)
+    if raw is None:
+        return False
+    tree_id = int(getattr(ctx.cfg.classes, 'raw_tree_id', 4))
+    path = path_from(graph, tip, data)[::-1]
+    if len(path) < 2:
+        return False
+    p = np.asarray(graph.nodes[tip]['pos'], float)
+    d = _tail_direction(path, min(15.0, max(3.0, data['length_m']))/ctx.gsd)
+    ortho = np.array([-d[1], d[0]])
+    h, w = raw.shape[:2]
+    ts = np.linspace(2.0/ctx.gsd, 15.0/ctx.gsd, 8)
+    ls = np.linspace(-5.0/ctx.gsd, 5.0/ctx.gsd, 5)
+    tt, ll = np.meshgrid(ts, ls)
+    xs = np.clip(np.round(p[0]+tt*d[0]+ll*ortho[0]).astype(int), 0, w-1)
+    ys = np.clip(np.round(p[1]+tt*d[1]+ll*ortho[1]).astype(int), 0, h-1)
+    vals = raw[ys, xs]
+    valid = vals != ctx.cfg.classes.nodata_id
+    return bool(valid.any() and float((vals[valid] == tree_id).mean()) >= 0.40)
+
+
+def prune_dead_ends(graph: nx.MultiGraph, ctx: SimpleNamespace) -> dict:
+    """断口补接后迭代剔除内部断头短路：一端度为 1（或孤立短边）、端点不贴图边/无效区、非入树冠入口且短于 dead_end_min_m。"""
+    min_m = float(getattr(ctx.cfg.prune, 'dead_end_min_m', 0.))
+    if min_m <= 0:
+        return {'dead_ends': 0, 'degree2_merged': 0, 'rounds': 0}
+    margin_px = float(getattr(ctx.cfg.prune, 'dead_end_border_margin_m', 15.))/ctx.gsd
+    nodata_id = ctx.cfg.classes.nodata_id
+    removed, merged, rounds = 0, 0, 0
+    for _ in range(max(1, ctx.cfg.prune.rounds)):
+        drop = []
+        for a, b, key, data in graph.edges(keys=True, data=True):
+            if a == b or data['length_m'] >= min_m:
+                continue
+            tips = [n for n in (a, b) if graph.degree(n) == 1]
+            if len(tips) == 1 and not _near_valid_border(graph.nodes[tips[0]]['pos'], ctx.semantic, nodata_id, margin_px) \
+                    and not _enters_tree(graph, tips[0], data, ctx):
+                drop.append((a, b, key))
+            elif len(tips) == 2 and not _near_valid_border(graph.nodes[a]['pos'], ctx.semantic, nodata_id, margin_px) \
+                    and not _near_valid_border(graph.nodes[b]['pos'], ctx.semantic, nodata_id, margin_px):
+                drop.append((a, b, key))
+        if not drop:
+            break
+        rounds += 1
+        for edge in drop:
+            _drop_edge(graph, *edge, ctx)
+        removed += len(drop)
+        graph.remove_nodes_from([n for n in list(graph.nodes) if graph.degree(n) == 0])
+        merged += remove_degree_two(graph, ctx.gsd)
+    return {'dead_ends': removed, 'degree2_merged': merged, 'rounds': rounds}
 
 
 def prune_branches(graph: nx.MultiGraph, ctx: SimpleNamespace) -> dict:
@@ -1280,29 +1440,45 @@ def run(road_path: str | Path, semantic_path: str | Path, gsd: float, out: str |
 
 
 def run_arrays(road: np.ndarray, semantic: np.ndarray, gsd: float, out: str | Path, cfg: SimpleNamespace | None = None,
-               geotiff: str | None = None, vis_out: str | Path | None = None, log=print, *, road_only: bool = False) -> tuple[nx.MultiGraph, list[dict], list[np.ndarray]]:
+               geotiff: str | None = None, vis_out: str | Path | None = None, log=print, *,
+               road_only: bool = False, fusion_mode: str | None = None,
+               raw_semantic: np.ndarray | None = None) -> tuple[nx.MultiGraph, list[dict], list[np.ndarray]]:
     """完整流程。out 放数据（graph.pkl、network.geojson、stats.json），vis_out 放图片，默认同 out。返回 (图, 每步统计, 删掉的分支点列)。"""
     cfg = cfg or load_config()
     steps = cfg.steps
+    mode = fusion_mode or ('road_only' if road_only else 'fuse')
+    if mode not in ('fuse', 'union', 'gated_union', 'road_only'):
+        raise ValueError(f'不支持的融合模式：{mode}')
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     vis_out = Path(vis_out) if vis_out is not None else out
     if semantic.shape != road.shape:
         raise ValueError(f'语义 mask 尺寸 {semantic.shape} 与道路 mask {road.shape} 不一致')
+    if raw_semantic is not None and raw_semantic.shape != road.shape:
+        raise ValueError(f'细分语义 mask 尺寸 {raw_semantic.shape} 与道路 mask {road.shape} 不一致')
     report = Reporter(vis_out, road.shape, cfg, log)
 
     R, S, info = preprocess_masks(road, semantic, cfg, gsd)
     report.mask('01_road_R', R, '1 road extraction R', info)
     report.mask('02_semantic_S', S, '2 semantic road S')
-    if road_only:
+    if mode == 'road_only':
         mask, core, rejected, info = R.copy(), R, S, {'source': 'MaGRoad only', 'core_px': int(R.sum())}
+        report.mask('03_fused', mask, '3 road only (MaGRoad R)', info)
+    elif mode == 'union':
+        mask, core, rejected, info = union_masks(R, S)
+        report.mask('03_fused', mask, '3 union R|S (green=s_only, blue=r_only)', info,
+                    layers=(((S > 0) & (R == 0), (60, 220, 60)), ((R > 0) & (S == 0), (255, 160, 60))))
+    elif mode == 'gated_union':
+        mask, core, rejected, info = gated_union_masks(R, S, semantic, cfg, gsd, raw_semantic=raw_semantic)
+        report.mask('03_fused', mask, '3 gated union (green=added over S, red=r_only dropped)', info,
+                    layers=(((mask > 0) & (S == 0), (60, 220, 60)), (rejected > 0, (0, 0, 255))))
     else:
         mask, core, rejected, info = fuse_masks(R, S, cfg, gsd)
-    report.mask('03_fused', mask, '3 fused (green=r_only kept, red=r_only rejected)', info,
-                layers=(((mask > 0) & (core == 0), (60, 220, 60)), (rejected > 0, (0, 0, 255))))
+        report.mask('03_fused', mask, '3 fused (green=r_only kept, red=r_only rejected)', info,
+                    layers=(((mask > 0) & (core == 0), (60, 220, 60)), (rejected > 0, (0, 0, 255))))
     bridges: list[dict] = []
     before = mask.copy()
-    if steps.occlusion and not road_only:
+    if steps.occlusion and mode != 'road_only':
         mask, bridges = bridge_occlusions(mask, semantic, cfg, gsd)
     occlusion_added = (mask > 0) & (before == 0)
     report.mask('04_occlusion', mask, '4 occlusion bridges (green)', {'bridges': len(bridges), 'detail': bridges}, layers=((occlusion_added, (60, 220, 60)),))
@@ -1323,7 +1499,8 @@ def run_arrays(road: np.ndarray, semantic: np.ndarray, gsd: float, out: str | Pa
 
     tolerance = cfg.fusion.source_tolerance_m/gsd
     core_near = cv2.distanceTransform((core == 0).astype(np.uint8), cv2.DIST_L2, 3) <= tolerance
-    ctx = SimpleNamespace(cfg=cfg, gsd=gsd, semantic=semantic, core_near=core_near, distance=cv2.distanceTransform(mask, cv2.DIST_L2, 5),
+    ctx = SimpleNamespace(cfg=cfg, gsd=gsd, semantic=semantic, raw_semantic=raw_semantic, core_near=core_near,
+                          distance=cv2.distanceTransform(mask, cv2.DIST_L2, 5),
                           regions=regions, region_count=region_count, removed=[], added=[], modified=0, log=log)
     graph, _ = skeleton_graph(mask, gsd)
     report.graph('07_skeleton_graph', graph, mask, '7 skeleton graph', ctx)
@@ -1343,6 +1520,10 @@ def run_arrays(road: np.ndarray, semantic: np.ndarray, gsd: float, out: str | Pa
         report.graph('10b_end_to_road', graph, mask, '10b road ends joined to roads (green)', ctx, connect_ends_to_roads(graph, ctx))
     if steps.bridge_gaps or steps.connect_ends:
         report.graph('10c_merge_old_ends', graph, mask, '10c old end nodes merged', ctx, {'degree2_merged': remove_degree_two(graph, gsd)})
+    if getattr(steps, 'prune_dead_ends', False):
+        report.graph('10d_dead_ends', graph, mask, '10d short dead ends pruned', ctx, prune_dead_ends(graph, ctx))
+    if steps.merge_junctions and (steps.bridge_gaps or steps.connect_ends or getattr(steps, 'prune_dead_ends', False)):
+        report.graph('10e_post_merge_nodes', graph, mask, '10e post-gap close nodes merged', ctx, merge_close_nodes(graph, ctx))
     if steps.straighten_smooth:
         report.graph('11_smoothed', graph, mask, '11 straightened and smoothed', ctx, straighten_and_smooth(graph, ctx))
     if steps.refine_curvature:

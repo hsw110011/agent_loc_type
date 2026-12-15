@@ -3,5 +3,5 @@
 1. **定位档位**：先辨认十字与各档框线（标记不是高度结构），用内框定位新增环带；仅评估图像说明列出的有效扩展档，从小到大独立填写，不复制上一档。
 2. **新增环带 `new_ring`**：只描述当前框与上一框之间的 RGB 地物与对应高度颜色，说明新增或延续了什么（证据编号 `N`）。
 3. **数据质量 `data_check`**：检查当前整窗白色无数据与两图对齐情况并填 `data_confidence`（疑似异常写依据；少量外围缺失不必然不可判）。
-4. **当前整窗 `height_check`**：按核心 Rule 对照整窗 RGB 与 DSM，填写 `height_comparisons` 三项、`longitudinal_comparisons`、各结构字段、置信度与 `uncertainty`（色带端点深紫/亮黄同色可能饱和，不能单独证明平坦或重复）。
-5. **档位 `verdict` 与一句话 `evidence`**：依次填 `verdict.evidence_refs`（明确结论须含 `N` 与本档结构证据，纵向退化须含 `A1`、`A2`）、`verdict.reason`（仅引用本档已记录证据）、`verdict.result`；再用一句话在 `evidence` 说明新增范围如何影响整窗判断（少量孤立新增结构须结合整窗占比与位置判断）。每档均须完成，是否停止由程序决定；关键证据缺失或矛盾时选「证据不足」并写明缺项。
+4. **当前整窗 `height_check`**：按核心 Rule 对照整窗 RGB 与 DSM，填写 `height_comparisons` 两项、各结构字段、置信度与 `uncertainty`（色带端点深紫/亮黄同色可能饱和，不能单独证明平坦）。
+5. **档位 `verdict` 与一句话 `evidence`**：依次填 `verdict.evidence_refs`（明确结论须含 `N` 与本档结构证据）、`verdict.reason`（仅引用本档已记录证据）、`verdict.result`；再用一句话在 `evidence` 说明新增范围如何影响整窗判断（少量孤立新增结构须结合整窗占比与位置判断）。每档均须完成，是否停止由程序决定；关键证据缺失或矛盾时选「证据不足」并写明缺项。

@@ -56,26 +56,37 @@ EARLY_EXIT_NODES = ('compute_block_features', 'vlm_review_blocks')
 
 
 def _route_after(state: PreprocessState, *, node: str) -> str:
-    """Node 5 / Node 6 之后的分支：没有后续可做（见 final_summary.early_exit）时 'finish'，否则 'continue'。"""
+    """Node 5 / Node 6 之后的分支：没有后续可做时 'finish'；若 Node 3b 已有遮挡直通 Patch 但可见路无退化则跳到 'fuse'。"""
     from .utils.final_summary import early_exit
     info = early_exit(state)
-    if info is None or info['after'] != node:
-        return 'continue'
-    logging.getLogger(f'map_preprocess.{state["task_id"]}').info('%s，跳过后续节点，直接汇总 manifest', info['label'])
-    return 'finish'
+    if info is not None and info['after'] == node:
+        logging.getLogger(f'map_preprocess.{state["task_id"]}').info('%s，跳过后续节点，直接汇总 manifest', info['label'])
+        return 'finish'
+    bridge = state.get('vlm_occlusion_bridge') or {}
+    if bridge.get('patch_count'):
+        features, review = state.get('block_features') or {}, state.get('vlm_review') or {}
+        candidates = features.get('review_candidate_block_ids', features.get('degraded_blocks'))
+        if node == 'compute_block_features' and features.get('status') == 'completed' and not candidates:
+            logging.getLogger(f'map_preprocess.{state["task_id"]}').info('Node 5 无候选块，但 Node 3b 已有遮挡退化 Patch，直通 Node 8 融合')
+            return 'fuse'
+        if node == 'vlm_review_blocks' and review.get('status') in ('completed', 'partial') and not review.get('degraded_scene_count'):
+            logging.getLogger(f'map_preprocess.{state["task_id"]}').info('Node 6 无确认退化，但 Node 3b 已有遮挡退化 Patch，直通 Node 8 融合')
+            return 'fuse'
+    return 'continue'
 
 
 def shared_vlm_client(settings: GlobalPreprocessConfig, vlm_client=None, semantic_segmenter=None) -> tuple[object | None, bool]:
     """整次运行共用一个本地 VLM 客户端，返回 (客户端, 是否由本次运行负责关闭)。
 
-    服务按需启动：Node 1b 用完即关闭（给 MaGRoad 让出显存），Node 6 首次请求时启动，之后 Node 7、Node 9 复用同一服务，
-    流程结束再关闭，不再每个节点各启动一次。Node 7 需要整图语义：只有启用缓存、使用流程自带语义模型时才共用
+    服务按需启动：Node 1b 用完即关闭（给 MaGRoad 让出显存），Node 3b / Node 6 首次请求时启动，之后 Node 7、Node 9 复用同一服务，
+    流程结束再关闭，不再每个节点各启动一次。Node 3b/7 需要整图语义：只有启用缓存、使用流程自带语义模型时才共用
     （此时语义一定命中 Node 5 写下的缓存，不会在 VLM 占满显存时再加载分割模型）；否则各节点仍自行启动、关闭。
     """
     if vlm_client is not None:
         return vlm_client, False
     limit = NODE_ORDER.index(settings.run_until) if settings.run_until else len(NODE_ORDER)-1
     nodes = (('vlm_review_enabled', 'vlm_review_blocks'), ('vlm_expansion_enabled', 'vlm_expand_blocks'),
+             ('vlm_occlusion_bridge_enabled', 'detect_occluded_roads'),
              ('vlm_localization_enabled', 'recommend_localization'))
     used = sum(getattr(settings, flag) and NODE_ORDER.index(node) <= limit for flag, node in nodes)
     if used < 2 or not settings.cache_enabled or semantic_segmenter is not None:
@@ -100,8 +111,7 @@ def build_graph(*, config: GlobalPreprocessConfig | None = None, extractor: Road
             return
         graph.add_node(name, partial(_run_node, function=function, progress=progress, index=progress.add(function.__name__), **kwargs))
         order.append(name)
-    stages: list[Callable] = [load_image_and_resolution, extract_road_graph, clean_road_graph,
-                              build_blocks_and_groups]
+    stages: list[Callable] = [load_image_and_resolution, extract_road_graph, clean_road_graph]
     if settings.segmenter == 'magroad_scene' and extractor is None:
         # Node 1b：VLM 判断整图结构化/非结构化，Node 2 据此选 MaGRoad 权重；注入 extractor 时无需选择。
         from .nodes.scene_type import classify_scene_type
@@ -116,6 +126,10 @@ def build_graph(*, config: GlobalPreprocessConfig | None = None, extractor: Road
             kwargs['reviewer'] = reviewer
             kwargs['semantic_segmenter'] = semantic_segmenter
         add_node(function.__name__, function, **kwargs)
+    if settings.vlm_occlusion_bridge_enabled:
+        from .nodes.vlm_occlusion_bridge import detect_occluded_roads
+        add_node('detect_occluded_roads', detect_occluded_roads, config=settings, client=vlm_client, semantic_segmenter=semantic_segmenter)
+    add_node('build_blocks_and_groups', build_blocks_and_groups, config=settings)
     if settings.block_features_enabled:
         from .nodes.block_features import compute_block_features
         add_node('compute_block_features', compute_block_features, config=settings, semantic_segmenter=semantic_segmenter)
@@ -137,13 +151,15 @@ def build_graph(*, config: GlobalPreprocessConfig | None = None, extractor: Road
             add_node(function.__name__+'_placeholder', function)
     if limit >= NODE_ORDER.index('build_blocks_and_groups'):   # manifest 由 Node 4 生成，停在它之前就没有 manifest
         add_node('refresh_global_manifest', refresh_global_manifest)
-    # 顺序连线；Node 5 / Node 6 之后加条件边：没有退化候选或没有确认的退化时跳过后续节点，直接汇总 manifest
+    # 顺序连线；Node 5 / Node 6 之后加条件边：无可见退化但 Node 3b 有遮挡 Patch 时直通 Node 8，否则直接汇总 manifest
     finish = 'refresh_global_manifest' if 'refresh_global_manifest' in order else END
+    fuse_target = 'fuse_degraded_patches' if 'fuse_degraded_patches' in order else finish
     graph.add_edge(START, order[0])
     for index, name in enumerate(order):
         following = order[index+1] if index+1 < len(order) else END
         if name in EARLY_EXIT_NODES and following != finish:
-            graph.add_conditional_edges(name, partial(_route_after, node=name), {'continue': following, 'finish': finish})
+            graph.add_conditional_edges(name, partial(_route_after, node=name),
+                                        {'continue': following, 'fuse': fuse_target, 'finish': finish})
         else:
             graph.add_edge(name, following)
     return graph.compile()

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "connected",
+    "confidence",
+    "has_intermediate_road_trace",
+    "evidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "connected": {
+      "type": "boolean"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "has_intermediate_road_trace": {
+      "type": "boolean"
+    },
+    "evidence": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
